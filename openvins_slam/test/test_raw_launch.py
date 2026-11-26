@@ -148,10 +148,14 @@ class RawLaunchTest(unittest.TestCase):
     def test_default_output_and_trailing_slash_handling(self):
         working = self.directory / 'working'
         working.mkdir()
-        with patch('os.getcwd', return_value=str(working)), \
-             patch.object(self.module, 'datetime') as clock:
-            clock.now.return_value = datetime(2026, 11, 17, 16, 45, 0)
-            nodes = self.nodes(in_raw=str(self.in_raw) + '/', outdir='')
-            expected = working / 'output' / 'test1_20261117164500'
-            self.assertEqual(self.path_parameter(nodes, 'outdir'), str(expected))
-            self.assertTrue(expected.is_dir())
+        previous = os.getcwd()
+        os.chdir(working)
+        try:
+            with patch.object(self.module, 'datetime') as clock:
+                clock.now.return_value = datetime(2026, 11, 17, 16, 45, 0)
+                nodes = self.nodes(in_raw=str(self.in_raw) + '/', outdir='')
+                expected = working / 'output' / 'test1_20261117164500'
+                self.assertEqual(self.path_parameter(nodes, 'outdir'), str(expected))
+                self.assertTrue(expected.is_dir())
+        finally:
+            os.chdir(previous)

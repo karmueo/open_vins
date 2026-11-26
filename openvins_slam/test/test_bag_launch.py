@@ -141,21 +141,25 @@ class BagLaunchTest(unittest.TestCase):
                 self.nodes(cameras=value)
 
     def test_default_output_uses_launch_directory_and_local_timestamp(self):
+        previous = os.getcwd()
         for location in ('first', 'second'):
             working = self.directory / location
             working.mkdir()
             for omitted in (None, ''):
                 with self.subTest(location=location, omitted=omitted), \
-                     patch('os.getcwd', return_value=str(working)), \
                      patch.object(self.module, 'datetime') as clock:
                     clock.now.return_value = datetime(2026, 11, 16, 14, 30, 25)
-                    nodes = self.nodes(outdir=omitted)
-                    expected = working / 'output' / 'job.part_20261116143025'
-                    self.assertEqual(self.path_parameter(nodes, 'outdir'), str(expected))
-                    self.assertTrue(expected.is_dir())
-                    with self.assertRaises(FileExistsError):
-                        self.nodes(outdir=omitted)
-                    expected.rmdir()
+                    os.chdir(working)
+                    try:
+                        nodes = self.nodes(outdir=omitted)
+                        expected = working / 'output' / 'job.part_20261116143025'
+                        self.assertEqual(self.path_parameter(nodes, 'outdir'), str(expected))
+                        self.assertTrue(expected.is_dir())
+                        with self.assertRaises(FileExistsError):
+                            self.nodes(outdir=omitted)
+                        expected.rmdir()
+                    finally:
+                        os.chdir(previous)
 
     def test_explicit_output_is_used_directly(self):
         destination = self.directory / 'existing results'
@@ -175,9 +179,13 @@ class BagLaunchTest(unittest.TestCase):
         calibration.touch()
         config = working / 'custom config.yaml'
         config.write_text(self.config.read_text())
-        with patch('os.getcwd', return_value=str(working)):
+        previous = os.getcwd()
+        os.chdir(working)
+        try:
             nodes = self.nodes('custom config.yaml', in_bag='input bag.mcap',
                                cameras='camera calibration.yaml', outdir='output results')
+        finally:
+            os.chdir(previous)
         self.assertEqual(nodes[0]['parameters'][0], str(config))
         for name, expected in (('in_bag', bag), ('cameras', calibration), ('outdir', working / 'output results')):
             self.assertEqual(self.path_parameter(nodes, name), str(expected))
