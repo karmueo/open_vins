@@ -19,8 +19,22 @@
 
 #include <mcap/writer.hpp>
 #include <rclcpp/qos.hpp>
+#if __has_include(<rosbag2_cpp/message_definitions/local_message_definition_source.hpp>) && \
+    __has_include(<rosbag2_storage/qos.hpp>)
+#define OPENVINS_SLAM_HAS_JAZZY_ROSBAG2 1
 #include <rosbag2_cpp/message_definitions/local_message_definition_source.hpp>
 #include <rosbag2_storage/qos.hpp>
+#else
+#define OPENVINS_SLAM_HAS_JAZZY_ROSBAG2 0
+#include <cctype>
+#include <fstream>
+#include <queue>
+#include <sstream>
+
+#include <ament_index_cpp/get_package_share_directory.hpp>
+#include <rosbag2_transport/qos.hpp>
+#include <yaml-cpp/yaml.h>
+#endif
 
 namespace openvins_slam {
 namespace {
@@ -81,6 +95,112 @@ private:
   int fd_ = -1;
   uint64_t size_ = 0;
 };
+
+#if OPENVINS_SLAM_HAS_JAZZY_ROSBAG2
+using MessageDefinitionSource = rosbag2_cpp::LocalMessageDefinitionSource;
+#else
+struct HumbleMessageDefinition {
+  std::string encoding;
+  std::string encoded_message_definition;
+};
+
+class MessageDefinitionSource {
+  struct MessageType {
+    std::string package;
+    std::string name;
+
+    std::string qualified_name() const { return package + "/" + name; }
+  };
+
+public:
+  HumbleMessageDefinition get_full_text(const std::string &ros_type) const {
+    const auto root = parse_type(ros_type, "");
+    if (root.package.empty() || root.name.empty())
+      throw std::runtime_error("invalid ROS 2 message type: " + ros_type);
+
+    std::string full_text = read_msg_file(root);
+    std::unordered_set<std::string> seen{root.qualified_name()};
+    std::queue<MessageType> pending;
+    append_dependencies(full_text, root.package, pending);
+
+    while (!pending.empty()) {
+      const auto dependency = pending.front();
+      pending.pop();
+      const auto qualified_name = dependency.qualified_name();
+      if (!seen.insert(qualified_name).second)
+        continue;
+      const std::string definition = read_msg_file(dependency);
+      if (!full_text.empty() && full_text.back() != '\n')
+        full_text.push_back('\n');
+      full_text += "================================================================================\n";
+      full_text += "MSG: " + qualified_name + "\n";
+      full_text += definition;
+      append_dependencies(definition, dependency.package, pending);
+    }
+    return {"ros2msg", full_text};
+  }
+
+private:
+  static bool is_primitive(const std::string &type) {
+    static const std::unordered_set<std::string> primitives = {
+        "bool",  "byte",   "char",   "float32", "float64", "int8",   "uint8",  "int16",   "uint16",
+        "int32", "uint32", "int64",  "uint64",  "string",  "wstring", "time",  "duration"};
+    return primitives.count(type) != 0;
+  }
+
+  static MessageType parse_type(const std::string &type, const std::string &default_package) {
+    if (type == "Header")
+      return {"std_msgs", "Header"};
+    const auto msg_pos = type.find("/msg/");
+    if (msg_pos != std::string::npos)
+      return {type.substr(0, msg_pos), type.substr(msg_pos + 5)};
+    const auto slash_pos = type.find('/');
+    if (slash_pos != std::string::npos)
+      return {type.substr(0, slash_pos), type.substr(slash_pos + 1)};
+    return {default_package, type};
+  }
+
+  static std::string read_msg_file(const MessageType &type) {
+    const std::filesystem::path msg_path =
+        std::filesystem::path(ament_index_cpp::get_package_share_directory(type.package)) / "msg" / (type.name + ".msg");
+    std::ifstream input(msg_path);
+    if (!input.is_open())
+      throw std::runtime_error("cannot open ROS 2 message definition: " + msg_path.string());
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  }
+
+  static void append_dependencies(const std::string &text, const std::string &current_package,
+                                  std::queue<MessageType> &pending) {
+    const auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line)) {
+      const auto start = std::find_if_not(line.cbegin(), line.cend(), is_space);
+      if (start == line.cend() || *start == '#')
+        continue;
+      const auto end = std::find_if(start, line.cend(), is_space);
+      std::string field_type(start, end);
+      const auto array_suffix = field_type.find('[');
+      const auto bound_suffix = field_type.find("<=");
+      field_type.resize(std::min({field_type.size(), array_suffix, bound_suffix}));
+      if (!field_type.empty() && !is_primitive(field_type))
+        pending.push(parse_type(field_type, current_package));
+    }
+  }
+};
+#endif
+
+std::string serialize_qos_profile(const rclcpp::QoS &qos) {
+#if OPENVINS_SLAM_HAS_JAZZY_ROSBAG2
+  return rosbag2_storage::serialize_rclcpp_qos_vector({qos});
+#else
+  YAML::Node node;
+  node.push_back(rosbag2_transport::Rosbag2QoS(qos));
+  return YAML::Dump(node);
+#endif
+}
 
 } // namespace
 
@@ -249,7 +369,7 @@ public:
       const auto qos = (topic == "/tf" || !transient_local)
                            ? rclcpp::QoS(100).reliable().durability_volatile()
                            : rclcpp::QoS(1).reliable().transient_local();
-      channel.metadata["offered_qos_profiles"] = rosbag2_storage::serialize_rclcpp_qos_vector({qos});
+      channel.metadata["offered_qos_profiles"] = serialize_qos_profile(qos);
       writer_.addChannel(channel);
       channel_it = output_channels_.emplace(topic, OutputChannel{channel.id, ros_type, 0}).first;
     } else if (channel_it->second.type != ros_type) {
@@ -316,7 +436,7 @@ private:
   std::unordered_set<std::string> original_topics_;
   std::unordered_map<std::string, mcap::SchemaId> output_schemas_;
   std::unordered_map<std::string, OutputChannel> output_channels_;
-  rosbag2_cpp::LocalMessageDefinitionSource definitions_;
+  MessageDefinitionSource definitions_;
 };
 
 McapOutput::McapOutput(const std::string &output_path) : impl_(std::make_unique<Impl>()) {

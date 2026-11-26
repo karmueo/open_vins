@@ -15,6 +15,10 @@
 #include <std_msgs/msg/string.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
 #include <unistd.h>
+#if !__has_include(<rosbag2_storage/qos.hpp>)
+#include <rosbag2_transport/qos.hpp>
+#include <yaml-cpp/yaml.h>
+#endif
 
 namespace {
 namespace fs = std::filesystem;
@@ -207,8 +211,14 @@ TEST_F(RawIoTest, StandaloneMcapOutputWritesExpectedQos) {
   std::size_t count = 0;
   for (const auto &topic : reader.get_all_topics_and_types()) {
     ++count;
+#if __has_include(<rosbag2_storage/qos.hpp>)
     ASSERT_EQ(topic.offered_qos_profiles.size(), 1u) << topic.name;
     const auto &qos = topic.offered_qos_profiles.front().get_rmw_qos_profile();
+#else
+    const auto profiles = YAML::Load(topic.offered_qos_profiles).as<std::vector<rosbag2_transport::Rosbag2QoS>>();
+    ASSERT_EQ(profiles.size(), 1u) << topic.name;
+    const auto &qos = profiles.front().get_rmw_qos_profile();
+#endif
     if (topic.name == "/imu" || topic.name == "/stereo/image_raw" || topic.name == "/tf") {
       EXPECT_EQ(qos.durability, RMW_QOS_POLICY_DURABILITY_VOLATILE) << topic.name;
       EXPECT_EQ(qos.depth, 100u) << topic.name;

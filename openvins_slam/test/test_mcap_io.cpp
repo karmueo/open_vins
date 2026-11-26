@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -13,6 +14,10 @@
 #include <std_msgs/msg/string.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
 #include <unistd.h>
+#if !__has_include(<rosbag2_storage/qos.hpp>)
+#include <rosbag2_transport/qos.hpp>
+#include <yaml-cpp/yaml.h>
+#endif
 
 namespace {
 class McapIoTest : public ::testing::Test {
@@ -189,8 +194,14 @@ TEST_F(McapIoTest, RosbagStorageReadsMatchingPlaybackQosForAllOutputChannels) {
     if (topic.name == "/source_a" || topic.name == "/source_b")
       continue;
     ++checked;
+#if __has_include(<rosbag2_storage/qos.hpp>)
     ASSERT_EQ(topic.offered_qos_profiles.size(), 1u) << topic.name;
     const auto &qos = topic.offered_qos_profiles.front().get_rmw_qos_profile();
+#else
+    const auto profiles = YAML::Load(topic.offered_qos_profiles).as<std::vector<rosbag2_transport::Rosbag2QoS>>();
+    ASSERT_EQ(profiles.size(), 1u) << topic.name;
+    const auto &qos = profiles.front().get_rmw_qos_profile();
+#endif
     EXPECT_EQ(qos.reliability, RMW_QOS_POLICY_RELIABILITY_RELIABLE) << topic.name;
     EXPECT_EQ(qos.history, RMW_QOS_POLICY_HISTORY_KEEP_LAST) << topic.name;
     if (topic.name == "/tf") {
@@ -207,5 +218,54 @@ TEST_F(McapIoTest, RosbagStorageReadsMatchingPlaybackQosForAllOutputChannels) {
 TEST_F(McapIoTest, RejectsInputWithoutMessageIndexes) {
   make_input(false);
   EXPECT_THROW((openvins_slam::McapInput(input_path_)), std::runtime_error);
+}
+
+TEST_F(McapIoTest, WritesNestedTfDefinitionsAndRoundTripsTransformFields) {
+  tf2_msgs::msg::TFMessage message;
+  auto &transform = message.transforms.emplace_back();
+  transform.header.stamp.sec = 12;
+  transform.header.stamp.nanosec = 345;
+  transform.header.frame_id = "imu";
+  transform.child_frame_id = "cam0";
+  transform.transform.translation.x = 0.125;
+  transform.transform.rotation.w = 1.0;
+
+  rclcpp::Serialization<tf2_msgs::msg::TFMessage> serializer;
+  rclcpp::SerializedMessage serialized;
+  serializer.serialize_message(&message, &serialized);
+  openvins_slam::McapOutput output(output_path_);
+  output.write_serialized("/tf_static", "tf2_msgs/msg/TFMessage", serialized, 12000000345);
+  output.commit();
+
+  openvins_slam::McapInput input(output_path_);
+  const auto schemas = input.reader().schemas();
+  ASSERT_EQ(schemas.size(), 1u);
+  const auto &schema = *schemas.begin()->second;
+  ASSERT_EQ(schema.encoding, "ros2msg");
+  const std::string_view definition(reinterpret_cast<const char *>(schema.data.data()), schema.data.size());
+  const auto has_definition = [&](const std::string &package, const std::string &type) {
+    return definition.find("\nMSG: " + package + "/" + type + "\n") != std::string_view::npos ||
+           definition.find("\nMSG: " + package + "/msg/" + type + "\n") != std::string_view::npos;
+  };
+  EXPECT_TRUE(has_definition("geometry_msgs", "TransformStamped"));
+  EXPECT_TRUE(has_definition("std_msgs", "Header"));
+  EXPECT_TRUE(has_definition("builtin_interfaces", "Time"));
+  EXPECT_TRUE(has_definition("geometry_msgs", "Transform"));
+  EXPECT_TRUE(has_definition("geometry_msgs", "Vector3"));
+  EXPECT_TRUE(has_definition("geometry_msgs", "Quaternion"));
+
+  rosbag2_storage::StorageOptions storage;
+  storage.uri = output_path_;
+  storage.storage_id = "mcap";
+  rosbag2_cpp::Reader reader;
+  reader.open(storage);
+  ASSERT_TRUE(reader.has_next());
+  const auto recorded = reader.read_next();
+  EXPECT_EQ(recorded->topic_name, "/tf_static");
+  const rclcpp::SerializedMessage payload(*recorded->serialized_data);
+  tf2_msgs::msg::TFMessage decoded;
+  serializer.deserialize_message(&payload, &decoded);
+  ASSERT_EQ(decoded.transforms.size(), 1u);
+  EXPECT_EQ(decoded.transforms.front(), transform);
 }
 } // namespace

@@ -1,6 +1,7 @@
 """使用仿真时钟回放 MCAP，并提供 RViz 图像映射及服务控制提示。"""
 
 import math
+import os
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
@@ -40,22 +41,25 @@ def _parse_positive_float(context, name, allow_zero=False):
     return value
 
 
+def _require_regular_file(path, argument_name):
+    if not path.is_file():
+        raise FileNotFoundError(f"{argument_name} is not a regular file: {path}")
+
+
 def _make_actions(context):
     """校验输入路径和参数，构造显示、播放器及控制提示动作。"""
     bag_argument = LaunchConfiguration("in_bag", default="").perform(context)
     if not bag_argument.strip():
         raise ValueError("launch argument in_bag is required; pass in_bag:=/path/to/result.mcap")
     in_bag = Path(bag_argument).expanduser().absolute()
-    if not in_bag.is_file():
-        raise FileNotFoundError(f"in_bag is not a regular file: {in_bag}")
+    _require_regular_file(in_bag, "in_bag")
 
     rviz_argument = LaunchConfiguration("rviz_config", default="").perform(context)
     if rviz_argument.strip():
         rviz_config = Path(rviz_argument).expanduser().absolute()
     else:
         rviz_config = Path(get_package_share_directory("openvins_slam")) / "launch" / "replay_mcap.rviz"
-    if not rviz_config.is_file():
-        raise FileNotFoundError(f"rviz_config is not a regular file: {rviz_config}")
+    _require_regular_file(rviz_config, "rviz_config")
 
     rate = _parse_positive_float(context, "rate", allow_zero=False)
     delay_sec = _parse_positive_float(context, "delay_sec", allow_zero=True)
@@ -83,8 +87,12 @@ def _make_actions(context):
     )
 
     # 固定播放器名称，使恢复和暂停服务路径稳定；launch 子进程通过服务控制。
+    if os.environ.get("ROS_DISTRO") == "humble":
+        bag_args = [str(in_bag), "-s", "mcap"]
+    else:
+        bag_args = ["--input", str(in_bag), "mcap"]
     play_cmd = [
-        "ros2", "bag", "play", "--input", str(in_bag), "mcap", "--clock", "--rate", str(rate),
+        "ros2", "bag", "play", *bag_args, "--clock", "--rate", str(rate),
         "--disable-keyboard-controls", "--remap", "__node:=openvins_replay_player",
     ]
     # 与默认 RViz 的视频订阅保持一致，也兼容已经带 /compressed 后缀的输入。
@@ -94,6 +102,11 @@ def _make_actions(context):
         play_cmd.append("--loop")
     if start_paused:
         play_cmd.append("--start-paused")
+    qos_argument = LaunchConfiguration("qos_profile_overrides_path", default="").perform(context)
+    if qos_argument.strip():
+        qos_path = Path(qos_argument).expanduser().absolute()
+        _require_regular_file(qos_path, "qos_profile_overrides_path")
+        play_cmd.extend(["--qos-profile-overrides-path", str(qos_path)])
 
     bag_play = ExecuteProcess(cmd=play_cmd, output="screen", emulate_tty=True)
     playback_action = TimerAction(period=delay_sec, actions=[bag_play]) if delay_sec > 0 else bag_play
@@ -124,6 +137,10 @@ def generate_launch_description():
             description="Start paused; resume via /openvins_replay_player/resume service",
         ),
         DeclareLaunchArgument("delay_sec", default_value="1.5", description="Delay before starting ros2 bag play (>= 0)"),
+        DeclareLaunchArgument(
+            "qos_profile_overrides_path", default_value="",
+            description="Optional YAML file with playback QoS overrides keyed by original bag topic name",
+        ),
         DeclareLaunchArgument(
             "stereo_topic",
             default_value="/stereo/image_raw",
