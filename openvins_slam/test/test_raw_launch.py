@@ -4,6 +4,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -73,6 +74,25 @@ class RawLaunchTest(unittest.TestCase):
         self.assertEqual(nodes[1]['executable'], 'rviz2')
         self.assertIs(nodes[0]['parameters'][0]['save_mcap'], False)
 
+    def test_matches_flat_and_nested_wildcards_before_using_exact_node_values(self):
+        scoped_parameters = {'ros__parameters': {'num_pts': 140}}
+        for selector in ({'/**/slam_from_raw': scoped_parameters}, {'/**': {'slam_from_raw': scoped_parameters}}):
+            with self.subTest(selector=selector):
+                self.config.write_text(yaml.safe_dump({
+                    'slam_from_bag': {'ros__parameters': {'num_pts': 400}},
+                    'slam_from_raw': {'ros__parameters': {'grid_x': 4, 'imu_time_offset_sec': 0}},
+                    '/*': {'ros__parameters': {'grid_x': 6, 'num_pts': 200}},
+                    **selector,
+                    '/*/slam_from_raw': {'ros__parameters': {'num_pts': 180}},
+                }, sort_keys=False))
+                self.assertEqual(self.nodes()[0]['parameters'][0], {
+                    'grid_x': 4, 'imu_time_offset_sec': 0, 'num_pts': 140,
+                })
+
+    def test_falls_back_to_matching_bag_wildcard(self):
+        self.write_config({'num_pts': 160}, node='/**/slam_from_bag')
+        self.assertEqual(self.nodes()[0]['parameters'][0], {'num_pts': 160})
+
     def test_rejects_string_boolean_and_legacy_args(self):
         for key in ('rviz2', 'realtime', 'cache', 'save_mcap'):
             with self.subTest(key=key):
@@ -113,6 +133,31 @@ class RawLaunchTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'save_mcap.*YAML'):
             self.nodes(save_mcap='false')
 
+    def test_batch_mode_disables_recording_visualization_and_pacing(self):
+        for node in ('slam_from_raw', 'slam_from_bag'):
+            with self.subTest(node=node):
+                self.write_config({
+                    'save_mcap': True, 'rviz2': True, 'realtime': True,
+                    'cache': True, 'num_pts': 200,
+                }, node=node)
+                nodes = self.nodes(batch_mode='true', cache='false')
+                self.assertEqual(len(nodes), 1)
+                self.assertEqual(nodes[0]['parameters'][0], {
+                    'save_mcap': False, 'rviz2': False, 'realtime': False,
+                    'cache': False, 'num_pts': 200,
+                })
+
+    def test_batch_mode_reports_node_failure_to_launch(self):
+        on_exit = self.nodes(batch_mode='true')[0]['on_exit']
+        context = LaunchContext()
+        self.assertIsNone(on_exit(SimpleNamespace(returncode=0), context))
+        with self.assertRaisesRegex(RuntimeError, 'slam_from_raw.*7'):
+            on_exit(SimpleNamespace(returncode=7), context)
+
+    def test_rejects_invalid_batch_mode(self):
+        with self.assertRaisesRegex(ValueError, 'batch_mode'):
+            self.nodes(batch_mode='maybe')
+
     def test_rejects_path_keys_in_either_node_namespace(self):
         for node in ('slam_from_raw', '/slam_from_raw', 'slam_from_bag', '/**'):
             for key in ('in_bag', 'in_raw', 'cameras', 'outdir'):
@@ -124,8 +169,9 @@ class RawLaunchTest(unittest.TestCase):
     def test_launch_arguments_and_required_in_raw_directory(self):
         arguments = {action.name: action for action in self.module.generate_launch_description().entities
                      if isinstance(action, DeclareLaunchArgument)}
-        self.assertEqual(set(arguments), {'config', 'in_raw', 'cameras', 'outdir', 'cache'})
+        self.assertEqual(set(arguments), {'config', 'in_raw', 'cameras', 'outdir', 'cache', 'batch_mode'})
         self.assertIsNone(arguments['in_raw'].default_value)
+        self.assertEqual(arguments['batch_mode'].default_value[0].perform(LaunchContext()), 'false')
         for value in (None, '', '   '):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'in_raw is required'):
                 self.nodes(in_raw=value)

@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
       throw std::runtime_error("invalid input topic names");
     auto calibration = openvins_slam::Calibration::load(calibration_path);
     openvins_slam::resolve_imu_time_offset(*node, calibration);
-    auto options = calibration.make_options(half_resolution);
+    auto options = calibration.make_options(half_resolution, openvins_slam::ros_estimator_baseline());
     openvins_slam::configure_options(*node, options);
     if (cache) RCLCPP_INFO(node->get_logger(), "Loading RAW input into memory: %s", in_raw.c_str());
     // 节点关闭后停止预加载，并在创建输出前检查最后一次读图期间的中断。

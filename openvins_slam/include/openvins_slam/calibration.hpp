@@ -26,7 +26,8 @@ struct Calibration {
   double accel_walk = 0;
 
   static Calibration load(const std::string &path);
-  ov_msckf::VioManagerOptions make_options(bool half_resolution) const;
+  void set_imu_time_offset(double seconds);
+  ov_msckf::VioManagerOptions make_options(bool half_resolution, const std::string &baseline_path) const;
 };
 
 } // namespace openvins_slam

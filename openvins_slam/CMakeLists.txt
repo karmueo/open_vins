@@ -27,13 +27,23 @@ find_package(yaml-cpp REQUIRED)
 find_package(Boost REQUIRED COMPONENTS system filesystem thread date_time)
 find_package(Ceres REQUIRED)
 
-add_executable(slam_from_bag src/main.cpp src/vio_processor.cpp src/calibration.cpp src/runtime_options.cpp src/snapshot.cpp src/mcap_io.cpp src/trajectory_writer.cpp)
+set(offline_vio_sources
+  src/vio_processor.cpp
+  src/vio_estimator.cpp
+  src/calibration.cpp
+  src/runtime_options.cpp
+  src/estimator_options.cpp
+  src/snapshot.cpp
+  src/mcap_io.cpp
+  src/trajectory_writer.cpp)
+
+add_executable(slam_from_bag src/main.cpp ${offline_vio_sources})
 target_compile_definitions(slam_from_bag PRIVATE ROS_AVAILABLE=2 ENABLE_ARUCO_TAGS=1)
 target_include_directories(slam_from_bag PRIVATE include ${OpenCV_INCLUDE_DIRS})
 ament_target_dependencies(slam_from_bag ament_index_cpp rclcpp rcl rosbag2_cpp rosbag2_storage rosbag2_transport mcap_vendor geometry_msgs nav_msgs sensor_msgs tf2_msgs rosgraph_msgs cv_bridge ov_core ov_init ov_msckf)
 target_link_libraries(slam_from_bag mcap_vendor::mcap yaml-cpp Eigen3::Eigen ${OpenCV_LIBRARIES} ${Boost_LIBRARIES} Ceres::ceres)
 
-add_executable(slam_from_raw src/slam_from_raw.cpp src/raw_io.cpp src/vio_processor.cpp src/calibration.cpp src/runtime_options.cpp src/snapshot.cpp src/mcap_io.cpp src/trajectory_writer.cpp)
+add_executable(slam_from_raw src/slam_from_raw.cpp src/raw_io.cpp ${offline_vio_sources})
 target_compile_definitions(slam_from_raw PRIVATE ROS_AVAILABLE=2 ENABLE_ARUCO_TAGS=1)
 target_include_directories(slam_from_raw PRIVATE include ${OpenCV_INCLUDE_DIRS})
 ament_target_dependencies(slam_from_raw ament_index_cpp rclcpp rcl rosbag2_cpp rosbag2_storage rosbag2_transport mcap_vendor geometry_msgs nav_msgs sensor_msgs tf2_msgs rosgraph_msgs cv_bridge ov_core ov_init ov_msckf)
@@ -42,18 +52,23 @@ target_link_libraries(slam_from_raw mcap_vendor::mcap yaml-cpp Eigen3::Eigen ${O
 install(TARGETS slam_from_bag slam_from_raw DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 install(FILES README.md ACCEPTANCE.md DESTINATION share/${PROJECT_NAME})
-install(PROGRAMS test/verify_mcap.py scripts/replay_path_node.py DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS
+  test/verify_mcap.py
+  scripts/replay_path_node.py
+  scripts/batch_slam_from_raw.py
+  DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_bag_launch test/test_bag_launch.py)
   ament_add_pytest_test(test_raw_launch test/test_raw_launch.py)
+  ament_add_pytest_test(test_raw_batch test/test_raw_batch.py)
   ament_add_pytest_test(test_replay_launch test/test_replay_launch.py)
   ament_add_gtest(test_trajectory_writer test/test_trajectory_writer.cpp src/trajectory_writer.cpp)
   target_include_directories(test_trajectory_writer PRIVATE include)
-  ament_target_dependencies(test_trajectory_writer geometry_msgs)
-  ament_add_gtest(test_calibration test/test_calibration.cpp src/calibration.cpp src/runtime_options.cpp)
+  target_link_libraries(test_trajectory_writer Eigen3::Eigen)
+  ament_add_gtest(test_calibration test/test_calibration.cpp src/calibration.cpp src/runtime_options.cpp src/estimator_options.cpp)
   target_compile_definitions(test_calibration PRIVATE ROS_AVAILABLE=2 ENABLE_ARUCO_TAGS=1)
   target_include_directories(test_calibration PRIVATE include ${OpenCV_INCLUDE_DIRS})
   ament_target_dependencies(test_calibration ament_index_cpp rclcpp ov_core ov_init ov_msckf)

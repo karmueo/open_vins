@@ -28,21 +28,15 @@ protected:
 
 TEST_F(TrajectoryWriterTest, RecordsExactImageTimesAndTumPosesWithoutHeader) {
   const auto trajectory_path = directory_ + "/input_openvins_trajectory.txt";
-  geometry_msgs::msg::Pose pose;
-  pose.position.x = 0.1;
-  pose.position.y = -2.0;
-  pose.position.z = 3.5;
-  pose.orientation.x = 0.125;
-  pose.orientation.y = -0.25;
-  pose.orientation.z = 0.5;
-  pose.orientation.w = 1.0;
+  const Eigen::Vector3d position(0.1, -2.0, 3.5);
+  const Eigen::Quaterniond orientation(1.0, 0.125, -0.25, 0.5);
   {
     openvins_slam::TrajectoryWriter trajectory("", input_, output_);
     EXPECT_EQ(trajectory.path(), trajectory_path);
-    trajectory.write(1793850304571406667LL, pose);
-    trajectory.write(1793850305000000001LL, pose);
-    trajectory.write(1793850306000000000LL, pose);
-    EXPECT_THROW(trajectory.write(-1, pose), std::runtime_error);
+    trajectory.write(1793850304571406667LL, position, orientation);
+    trajectory.write(1793850305000000001LL, position, orientation);
+    trajectory.write(1793850306000000000LL, position, orientation);
+    EXPECT_THROW(trajectory.write(-1, position, orientation), std::runtime_error);
     EXPECT_FALSE(fs::exists(trajectory_path));
     trajectory.prepare();
     EXPECT_FALSE(fs::exists(trajectory_path));
@@ -90,11 +84,11 @@ TEST_F(TrajectoryWriterTest, RejectsSelfConflictsAndSymlinkAliases) {
 
 TEST_F(TrajectoryWriterTest, CreatesMissingParentDirectoriesAndOverwritesExistingFile) {
   const auto trajectory_path = directory_ + "/nested/deeper/result.txt";
-  geometry_msgs::msg::Pose pose;
-  pose.orientation.w = 1.0;
+  const Eigen::Vector3d position = Eigen::Vector3d::Zero();
+  const Eigen::Quaterniond orientation = Eigen::Quaterniond::Identity();
   {
     openvins_slam::TrajectoryWriter trajectory(trajectory_path, input_, output_);
-    trajectory.write(1793850304571406667LL, pose);
+    trajectory.write(1793850304571406667LL, position, orientation);
     trajectory.prepare();
     trajectory.commit();
   }
@@ -103,7 +97,7 @@ TEST_F(TrajectoryWriterTest, CreatesMissingParentDirectoriesAndOverwritesExistin
   std::ofstream(trajectory_path) << "old content\n";
   {
     openvins_slam::TrajectoryWriter trajectory(trajectory_path, input_, output_);
-    trajectory.write(1793850305000000000LL, pose);
+    trajectory.write(1793850305000000000LL, position, orientation);
     std::ifstream before(trajectory_path);
     std::string content;
     std::getline(before, content);
@@ -124,11 +118,11 @@ TEST_F(TrajectoryWriterTest, CreatesMissingParentDirectoriesAndOverwritesExistin
 
 TEST_F(TrajectoryWriterTest, CleansTemporaryFilesAndOverwritesConcurrentFile) {
   const auto trajectory_path = directory_ + "/result.txt";
-  geometry_msgs::msg::Pose pose;
-  pose.orientation.w = 1.0;
+  const Eigen::Vector3d position = Eigen::Vector3d::Zero();
+  const Eigen::Quaterniond orientation = Eigen::Quaterniond::Identity();
   {
     openvins_slam::TrajectoryWriter trajectory(trajectory_path, input_, output_);
-    trajectory.write(1793850304571406667LL, pose);
+    trajectory.write(1793850304571406667LL, position, orientation);
     trajectory.prepare();
     std::ofstream(trajectory_path) << "concurrent creator";
     EXPECT_NO_THROW(trajectory.commit());

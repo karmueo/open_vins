@@ -1,0 +1,27 @@
+# 半分辨率轻量配置，控制跟踪特征数量和滑窗规模。
+slam_from_bag:
+  ros__parameters:
+    half_resolution: true
+    save_mcap: false
+    realtime: false
+    rviz2: false
+
+    # 两个特征目标均为双目合计。
+    num_pts: 140
+    init_max_features: 48
+    max_clones: 8
+    max_slam: 20
+    max_slam_in_update: 15
+    max_msckf_in_update: 30
+    fast_threshold: 25
+    grid_x: 4
+    grid_y: 4
+    # 跟踪图像上的最小像素间距。
+    min_px_dist: 12.0
+
+    # IMU 时间偏移沿用标定文件。
+    apply_imu_bias: true
+    try_zupt: true
+    calib_cam_intrinsics: false
+    calib_cam_extrinsics: false
+    calib_cam_timeoffset: false

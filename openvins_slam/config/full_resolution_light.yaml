@@ -1,0 +1,27 @@
+# 全分辨率轻量配置，控制跟踪和滤波更新的特征数量。
+slam_from_bag:
+  ros__parameters:
+    half_resolution: false
+    save_mcap: false
+    realtime: false
+    rviz2: false
+
+    # 两个特征目标均为双目合计。
+    num_pts: 240
+    init_max_features: 60
+    max_clones: 10
+    max_slam: 35
+    max_slam_in_update: 20
+    max_msckf_in_update: 45
+    fast_threshold: 24
+    grid_x: 6
+    grid_y: 4
+    # 跟踪图像上的最小像素间距。
+    min_px_dist: 24.0
+
+    # IMU 时间偏移沿用标定文件。
+    apply_imu_bias: true
+    try_zupt: true
+    calib_cam_intrinsics: false
+    calib_cam_extrinsics: false
+    calib_cam_timeoffset: false

@@ -1,6 +1,5 @@
 #include "openvins_slam/calibration.hpp"
 
-#include <ament_index_cpp/get_package_share_directory.hpp>
 #include <yaml-cpp/yaml.h>
 #include <cmath>
 #include <stdexcept>
@@ -73,12 +72,18 @@ Calibration Calibration::load(const std::string &path) {
   return c;
 }
 
-ov_msckf::VioManagerOptions Calibration::make_options(bool half_resolution) const {
+void Calibration::set_imu_time_offset(double seconds) {
+  if (!std::isfinite(seconds) || std::abs(seconds) > 10)
+    throw std::runtime_error("imu_time_offset_sec must be finite and within +/-10 seconds");
+  imu_time_offset = seconds;
+}
+
+ov_msckf::VioManagerOptions Calibration::make_options(bool half_resolution, const std::string &baseline_path) const {
   ov_msckf::VioManagerOptions p;
-  const auto path = ament_index_cpp::get_package_share_directory("ov_msckf") + "/config/euroc_mav/estimator_config.yaml";
-  auto parser = std::make_shared<ov_core::YamlParser>(path);
+  auto parser = std::make_shared<ov_core::YamlParser>(baseline_path);
   p.print_and_load(parser);
-  if (!parser->successful()) throw std::runtime_error("cannot load baseline OpenVINS estimator configuration: " + path);
+  if (!parser->successful())
+    throw std::runtime_error("cannot load baseline OpenVINS estimator configuration: " + baseline_path);
 
   p.state_options.num_cameras = 2;
   p.state_options.do_calib_imu_intrinsics = false;

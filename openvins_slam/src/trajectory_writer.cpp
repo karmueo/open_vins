@@ -85,14 +85,13 @@ void TrajectoryWriter::write_text(const std::string &text) {
   }
 }
 
-void TrajectoryWriter::write(int64_t timestamp_ns, const geometry_msgs::msg::Pose &pose) {
+void TrajectoryWriter::write(int64_t timestamp_ns, const Eigen::Vector3d &position, const Eigen::Quaterniond &orientation) {
   if (timestamp_ns < 0) throw std::runtime_error("invalid trajectory image timestamp");
   std::ostringstream row;
   row.imbue(std::locale::classic());
-  row << timestamp_ns / kNanos << '.' << std::setfill('0') << std::setw(9) << timestamp_ns % kNanos
-      << std::setfill(' ') << ' ' << std::setprecision(17)
-      << pose.position.x << ' ' << pose.position.y << ' ' << pose.position.z << ' '
-      << pose.orientation.x << ' ' << pose.orientation.y << ' ' << pose.orientation.z << ' ' << pose.orientation.w << '\n';
+  row << timestamp_ns / kNanos << '.' << std::setfill('0') << std::setw(9) << timestamp_ns % kNanos << std::setfill(' ') << ' '
+      << std::setprecision(17) << position.x() << ' ' << position.y() << ' ' << position.z() << ' ' << orientation.x() << ' '
+      << orientation.y() << ' ' << orientation.z() << ' ' << orientation.w() << '\n';
   write_text(row.str());
 }
 

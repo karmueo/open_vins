@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <string>
 
-#include <geometry_msgs/msg/pose.hpp>
+#include <Eigen/Geometry>
 
 namespace openvins_slam {
 
@@ -16,7 +16,7 @@ public:
   TrajectoryWriter(const TrajectoryWriter &) = delete;
   TrajectoryWriter &operator=(const TrajectoryWriter &) = delete;
 
-  void write(int64_t timestamp_ns, const geometry_msgs::msg::Pose &pose);
+  void write(int64_t timestamp_ns, const Eigen::Vector3d &position, const Eigen::Quaterniond &orientation);
   void prepare();
   void commit();
   const std::string &path() const { return output_; }

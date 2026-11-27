@@ -24,6 +24,11 @@ def _extract_parameters(context, config):
     return raw_values if raw_values else bag_values
 
 
+def _check_batch_exit(event, _context):
+    if event.returncode:
+        raise RuntimeError(f"slam_from_raw exited with status {event.returncode}")
+
+
 def _make_node(context):
     if "params_file" in context.launch_configurations:
         raise ValueError("removed launch argument params_file; use config:=/path/to/config.yaml")
@@ -50,6 +55,13 @@ def _make_node(context):
     realtime = values.get("realtime", False)
     if type(realtime) is not bool:
         raise ValueError("realtime must be true or false")
+    batch_mode = LaunchConfiguration("batch_mode", default="false").perform(context)
+    if batch_mode not in ("true", "false"):
+        raise ValueError("batch_mode must be true or false")
+    batch = batch_mode == "true"
+    if batch:
+        values.update(save_mcap=False, realtime=False, rviz2=False)
+        visualize = False
 
     raw_argument = LaunchConfiguration("in_raw", default="").perform(context)
     if not raw_argument.strip():
@@ -87,6 +99,7 @@ def _make_node(context):
         output="screen",
         # OpenVINS uses printf; a terminal keeps its logs line buffered under launch.
         emulate_tty=True,
+        on_exit=_check_batch_exit if batch else None,
         parameters=[node_params, {
             "config_name": requested_file.stem,
             "in_raw": ParameterValue(str(in_raw), value_type=str),
@@ -125,6 +138,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "cache", default_value="",
             description="Preload compressed images (true/false; defaults to YAML or true)",
+        ),
+        DeclareLaunchArgument(
+            "batch_mode", default_value="false",
+            description="Run offline with TUM output only and report node failures to the caller",
         ),
         OpaqueFunction(function=_make_node),
     ])

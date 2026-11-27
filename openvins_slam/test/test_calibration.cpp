@@ -1,14 +1,17 @@
-#include <gtest/gtest.h>
+#include "cam/CamEqui.h"
+#include "openvins_slam/calibration.hpp"
+#include "openvins_slam/imu_window.hpp"
+#include "openvins_slam/runtime_options.hpp"
+#include "utils/quat_ops.h"
 #include <cmath>
 #include <fstream>
+#include <gtest/gtest.h>
 #include <limits>
+#include <rclcpp/rclcpp.hpp>
 #include <string>
 #include <unistd.h>
-#include "openvins_slam/calibration.hpp"
-#include "utils/quat_ops.h"
-#include "openvins_slam/runtime_options.hpp"
-#include "openvins_slam/imu_window.hpp"
-#include "cam/CamEqui.h"
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -56,7 +59,8 @@ TEST_F(CalibrationTest, ConvertsUnitsAndBothOptionSets) {
   EXPECT_NEAR(c.gyro_bias.y(), M_PI / 2, 1e-12);
   EXPECT_DOUBLE_EQ(c.accel_bias.y(), 2);
   EXPECT_DOUBLE_EQ(c.imu_time_offset, -0.005);
-  const auto p = c.make_options(true);
+  const auto baseline = openvins_slam::ros_estimator_baseline();
+  const auto p = c.make_options(true, baseline);
   EXPECT_DOUBLE_EQ(p.calib_camimu_dt, 0);
   EXPECT_DOUBLE_EQ(p.init_options.calib_camimu_dt, 0);
   EXPECT_TRUE(p.downsample_cameras);
@@ -75,7 +79,7 @@ TEST_F(CalibrationTest, ConvertsUnitsAndBothOptionSets) {
   EXPECT_FALSE(p.use_multi_threading_subs);
   EXPECT_EQ(p.num_opencv_threads, 1);
   EXPECT_TRUE(p.init_options.init_dyn_use);
-  const auto full = c.make_options(false);
+  const auto full = c.make_options(false, baseline);
   EXPECT_EQ(full.camera_intrinsics.at(0)->w(), 1920);
   EXPECT_DOUBLE_EQ(full.camera_intrinsics.at(0)->get_value()(0), 600);
 }
@@ -119,6 +123,37 @@ protected:
   void SetUp() override { if (!rclcpp::ok()) rclcpp::init(0, nullptr); }
   void TearDown() override { rclcpp::shutdown(); }
 };
+
+TEST_F(RuntimeOptionsTest, AppliesIntegerAndFractionalImuTimeOffsets) {
+  const std::vector<std::pair<rclcpp::Parameter, double>> cases = {
+      {{"imu_time_offset_sec", 0}, 0.0}, {{"imu_time_offset_sec", -2}, -2.0}, {{"imu_time_offset_sec", 0.025}, 0.025}};
+  for (const auto &[parameter, expected] : cases) {
+    SCOPED_TRACE(parameter.value_to_string());
+    rclcpp::NodeOptions options;
+    options.parameter_overrides({parameter});
+    rclcpp::Node node("imu_time_offset", options);
+    openvins_slam::Calibration calibration;
+    calibration.imu_time_offset = -0.005;
+    ASSERT_NO_THROW(openvins_slam::resolve_imu_time_offset(node, calibration));
+    EXPECT_DOUBLE_EQ(calibration.imu_time_offset, expected);
+    EXPECT_DOUBLE_EQ(node.get_parameter("imu_time_offset_sec").as_double(), expected);
+  }
+}
+
+TEST_F(RuntimeOptionsTest, RejectsOutOfRangeAndNonNumericImuTimeOffsets) {
+  const std::vector<rclcpp::Parameter> cases = {{"imu_time_offset_sec", 11},
+                                                {"imu_time_offset_sec", std::numeric_limits<double>::infinity()},
+                                                {"imu_time_offset_sec", true},
+                                                {"imu_time_offset_sec", "0"}};
+  for (const auto &parameter : cases) {
+    SCOPED_TRACE(parameter.value_to_string());
+    rclcpp::NodeOptions options;
+    options.parameter_overrides({parameter});
+    rclcpp::Node node("invalid_imu_time_offset", options);
+    openvins_slam::Calibration calibration;
+    EXPECT_THROW(openvins_slam::resolve_imu_time_offset(node, calibration), std::runtime_error);
+  }
+}
 
 TEST_F(RuntimeOptionsTest, InheritsBaselineAndAppliesOverridesBeforeStateCreation) {
   ov_msckf::VioManagerOptions p;

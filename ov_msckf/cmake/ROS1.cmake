@@ -1,7 +1,9 @@
 cmake_minimum_required(VERSION 3.3)
 
 # Find ROS build system
-find_package(catkin QUIET COMPONENTS roscpp rosbag tf std_msgs geometry_msgs sensor_msgs nav_msgs visualization_msgs image_transport cv_bridge ov_core ov_init)
+if (ENABLE_ROS)
+    find_package(catkin QUIET COMPONENTS roscpp rosbag tf std_msgs geometry_msgs sensor_msgs nav_msgs visualization_msgs image_transport cv_bridge ov_core ov_init)
+endif ()
 
 # Describe ROS project
 if (catkin_FOUND AND ENABLE_ROS)
@@ -27,7 +29,6 @@ include_directories(
         ${EIGEN3_INCLUDE_DIR}
         ${Boost_INCLUDE_DIRS}
         ${CERES_INCLUDE_DIRS}
-        ${catkin_INCLUDE_DIRS}
 )
 
 # Set link libraries used by all binaries
@@ -35,8 +36,11 @@ list(APPEND thirdparty_libraries
         ${Boost_LIBRARIES}
         ${OpenCV_LIBRARIES}
         ${CERES_LIBRARIES}
-        ${catkin_LIBRARIES}
 )
+if (catkin_FOUND AND ENABLE_ROS)
+    include_directories(${catkin_INCLUDE_DIRS})
+    list(APPEND thirdparty_libraries ${catkin_LIBRARIES})
+endif ()
 
 # If we are not building with ROS then we need to manually link to its headers
 # This isn't that elegant of a way, but this at least allows for building without ROS
@@ -45,26 +49,26 @@ list(APPEND thirdparty_libraries
 if (NOT catkin_FOUND OR NOT ENABLE_ROS)
 
     message(STATUS "MANUALLY LINKING TO OV_CORE LIBRARY....")
-    file(GLOB_RECURSE OVCORE_LIBRARY_SOURCES "${CMAKE_SOURCE_DIR}/../ov_core/src/*.cpp")
+    file(GLOB_RECURSE OVCORE_LIBRARY_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/../ov_core/src/*.cpp")
     list(FILTER OVCORE_LIBRARY_SOURCES EXCLUDE REGEX ".*test_profile\\.cpp$")
     list(FILTER OVCORE_LIBRARY_SOURCES EXCLUDE REGEX ".*test_webcam\\.cpp$")
     list(FILTER OVCORE_LIBRARY_SOURCES EXCLUDE REGEX ".*test_tracking\\.cpp$")
     list(APPEND LIBRARY_SOURCES ${OVCORE_LIBRARY_SOURCES})
-    include_directories(${CMAKE_SOURCE_DIR}/../ov_core/src/)
-    install(DIRECTORY ${CMAKE_SOURCE_DIR}/../ov_core/src/
+    include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../ov_core/src/)
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../ov_core/src/
             DESTINATION ${CATKIN_GLOBAL_INCLUDE_DESTINATION}
             FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp"
     )
 
     message(STATUS "MANUALLY LINKING TO OV_INIT LIBRARY....")
-    file(GLOB_RECURSE OVINIT_LIBRARY_SOURCES "${CMAKE_SOURCE_DIR}/../ov_init/src/*.cpp")
+    file(GLOB_RECURSE OVINIT_LIBRARY_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/../ov_init/src/*.cpp")
     list(FILTER OVINIT_LIBRARY_SOURCES EXCLUDE REGEX ".*test_dynamic_init\\.cpp$")
     list(FILTER OVINIT_LIBRARY_SOURCES EXCLUDE REGEX ".*test_dynamic_mle\\.cpp$")
     list(FILTER OVINIT_LIBRARY_SOURCES EXCLUDE REGEX ".*test_simulation\\.cpp$")
     list(FILTER OVINIT_LIBRARY_SOURCES EXCLUDE REGEX ".*Simulator\\.cpp$")
     list(APPEND LIBRARY_SOURCES ${OVINIT_LIBRARY_SOURCES})
-    include_directories(${CMAKE_SOURCE_DIR}/../ov_init/src/)
-    install(DIRECTORY ${CMAKE_SOURCE_DIR}/../ov_init/src/
+    include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../ov_init/src/)
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../ov_init/src/
             DESTINATION ${CATKIN_GLOBAL_INCLUDE_DESTINATION}
             FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp"
     )

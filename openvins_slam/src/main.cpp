@@ -68,7 +68,7 @@ int main(int argc, char **argv) {
       throw std::runtime_error("invalid input topic names");
     auto calibration = openvins_slam::Calibration::load(calibration_path);
     openvins_slam::resolve_imu_time_offset(*node, calibration);
-    auto options = calibration.make_options(half_resolution);
+    auto options = calibration.make_options(half_resolution, openvins_slam::ros_estimator_baseline());
     openvins_slam::configure_options(*node, options);
     openvins_slam::McapInput input(in_bag);
     auto trajectory = std::make_unique<openvins_slam::TrajectoryWriter>(paths.trajectory, in_bag, outbag);
