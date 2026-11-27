@@ -131,7 +131,6 @@ void VioEstimator::process_image(const CameraSample &sample, const GyroSample &g
   input.timestamp = double(sample.ns - anchor_ns_) / kNanos;
   input.sensor_ids = {0, 1};
   input.images = {stereo(cv::Rect(0, 0, width, height)), stereo(cv::Rect(width, 0, width, height))};
-  input.masks = {cv::Mat::zeros(height, width, CV_8UC1), cv::Mat::zeros(height, width, CV_8UC1)};
   measure_slam([&] { manager_.feed_measurement_camera(input); });
   ++fed_images_;
   if (on_frame_)
@@ -162,16 +161,19 @@ void VioEstimator::process_image(const CameraSample &sample, const GyroSample &g
   ++pose_count_;
 }
 
-void VioEstimator::finish(const std::string &imu_source, const std::string &stereo_source) {
+bool VioEstimator::finish(const std::string &imu_source, const std::string &stereo_source, bool benchmark_cutoff) {
   process_ready();
   skipped_tail_ += pending_.size();
   pending_.clear();
+  if (benchmark_cutoff)
+    return pose_count_ > 0;
   if (imu_count_ == 0)
     throw std::runtime_error("input contains no messages for IMU " + imu_source);
   if (image_count_ == 0)
     throw std::runtime_error("input contains no messages for stereo " + stereo_source);
   if (pose_count_ == 0)
     throw std::runtime_error("OpenVINS did not initialize or produce an updated state");
+  return true;
 }
 
 void VioEstimator::report_summary(uint64_t source_messages) {

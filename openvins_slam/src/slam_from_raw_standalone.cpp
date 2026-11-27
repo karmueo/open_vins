@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -17,6 +18,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include "benchmark_deadline.hpp"
 #include "openvins_slam/calibration.hpp"
 #include "openvins_slam/output_paths.hpp"
 #include "openvins_slam/raw_io.hpp"
@@ -32,9 +34,11 @@ using namespace openvins_slam;
 constexpr char kProgram[] = "slam_from_raw_standalone";
 constexpr char kUsage[] = "Usage: slam_from_raw_standalone --in-raw <directory> [--config <file>]\n"
                           "       [--cameras <calib.yaml>] [--outdir <directory>] [--cache true|false]\n"
+                          "       [--benchmark-seconds <seconds>]\n"
                           "Load RAW stereo images and IMU samples and export a TUM trajectory.\n"
                           "The default config is openvins_slam/config/slam_from_bag.yaml in the source tree.\n"
-                          "Omit --cameras to look for calib.yaml in the RAW directory and its parent.\n";
+                          "Omit --cameras to look for calib.yaml in the RAW directory and its parent.\n"
+                          "The benchmark duration starts at RAW processing and includes estimator initialization.\n";
 
 volatile std::sig_atomic_t interrupted = 0;
 
@@ -51,10 +55,12 @@ struct Arguments {
   fs::path cameras;
   fs::path outdir;
   std::optional<bool> cache;
+  std::optional<std::chrono::seconds> benchmark_duration;
 };
 
 Arguments parse_arguments(int argc, char **argv) {
-  std::map<std::string, std::string> values{{"--in-raw", ""}, {"--config", ""}, {"--cameras", ""}, {"--outdir", ""}, {"--cache", ""}};
+  std::map<std::string, std::string> values{{"--in-raw", ""}, {"--config", ""}, {"--cameras", ""},
+                                            {"--outdir", ""}, {"--cache", ""},  {"--benchmark-seconds", ""}};
   for (int index = 1; index < argc; ++index) {
     const auto option = values.find(argv[index]);
     if (option == values.end())
@@ -63,7 +69,7 @@ Arguments parse_arguments(int argc, char **argv) {
       throw std::invalid_argument("missing value for " + option->first);
     option->second = argv[index];
   }
-  Arguments args{values.at("--in-raw"), values.at("--config"), values.at("--cameras"), values.at("--outdir"), std::nullopt};
+  Arguments args{values.at("--in-raw"), values.at("--config"), values.at("--cameras"), values.at("--outdir"), std::nullopt, std::nullopt};
   if (args.raw.empty())
     throw std::invalid_argument("--in-raw is required");
   if (args.config.empty())
@@ -73,6 +79,15 @@ Arguments parse_arguments(int argc, char **argv) {
     if (cache != "true" && cache != "false")
       throw std::invalid_argument("--cache must be true or false");
     args.cache = cache == "true";
+  }
+  const auto &benchmark_seconds = values.at("--benchmark-seconds");
+  if (!benchmark_seconds.empty()) {
+    int seconds = 0;
+    const auto end = benchmark_seconds.data() + benchmark_seconds.size();
+    const auto result = std::from_chars(benchmark_seconds.data(), end, seconds);
+    if (result.ec != std::errc{} || result.ptr != end || seconds <= 0)
+      throw std::invalid_argument("--benchmark-seconds must be a positive integer");
+    args.benchmark_duration = std::chrono::seconds(seconds);
   }
   return args;
 }
@@ -269,28 +284,39 @@ void process_raw(const Arguments &args) {
   TrajectoryWriter trajectory(paths.trajectory, raw.string(), "");
   VioEstimator estimator(calibration, apply_bias, std::move(options), &trajectory);
   const auto processing_start = std::chrono::steady_clock::now();
+  bool benchmark_cutoff = false;
+  uint64_t source_messages = 0;
+  const auto finish_event = [&] {
+    ++source_messages;
+    benchmark_cutoff = benchmark_deadline_reached(processing_start, args.benchmark_duration, std::chrono::steady_clock::now);
+    return !interrupted && !benchmark_cutoff;
+  };
   input.for_each(
       [&](const RawImuSample &sample) {
         if (interrupted)
           return false;
         estimator.add_imu(sample.time_ns, sample.gyro, sample.accel);
-        return interrupted == 0;
+        return finish_event();
       },
       [&](const RawImageEntry &entry, std::vector<uint8_t> &&image, const std::string &) {
         if (interrupted)
           return false;
         estimator.add_camera(entry.cam_time_ns, std::move(image));
-        return interrupted == 0;
+        return finish_event();
       });
   check_interrupted();
-  estimator.finish("raw CSV " + input.imu_csv_path(), "raw images " + input.image_timestamps_path());
-  estimator.report_summary(input.image_count() + input.imu_count());
+  const bool have_poses =
+      estimator.finish("raw CSV " + input.imu_csv_path(), "raw images " + input.image_timestamps_path(), benchmark_cutoff);
+  estimator.report_summary(source_messages);
   check_interrupted();
-  trajectory.prepare();
-  check_interrupted();
-  trajectory.commit();
+  if (have_poses) {
+    trajectory.prepare();
+    check_interrupted();
+    trajectory.commit();
+  }
   estimator.report_performance(std::chrono::steady_clock::now() - processing_start);
-  std::cout << "TUM trajectory: " << trajectory.path() << std::endl;
+  if (have_poses)
+    std::cout << "TUM trajectory: " << trajectory.path() << std::endl;
 }
 
 } // namespace

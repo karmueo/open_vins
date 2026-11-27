@@ -35,6 +35,10 @@ target_link_libraries(slam_from_raw_standalone PRIVATE ov_msckf_lib Eigen3::Eige
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(test_benchmark_deadline "${slam_source_dir}/test/test_benchmark_deadline.cpp")
+  target_include_directories(test_benchmark_deadline PRIVATE "${slam_source_dir}/src")
+  add_test(NAME benchmark_deadline COMMAND test_benchmark_deadline)
+
   add_test(NAME standalone_raw
     COMMAND "${CMAKE_COMMAND}"
       "-DSTANDALONE=$<TARGET_FILE:slam_from_raw_standalone>"

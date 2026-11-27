@@ -5,6 +5,15 @@ if(NOT status STREQUAL "0" OR NOT help MATCHES "--in-raw.*--config")
   message(FATAL_ERROR "Standalone help failed (${status}): ${help}")
 endif()
 
+foreach(seconds IN ITEMS 0 -1 1.5 2147483648)
+  execute_process(
+    COMMAND "${STANDALONE}" --in-raw unused --benchmark-seconds "${seconds}"
+    RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_QUIET)
+  if(NOT status STREQUAL "2" OR NOT error MATCHES "--benchmark-seconds must be a positive integer")
+    message(FATAL_ERROR "Expected invalid benchmark duration ${seconds} to be rejected (${status}): ${error}")
+  endif()
+endforeach()
+
 file(MAKE_DIRECTORY "${TEST_DIR}")
 string(RANDOM LENGTH 12 test_id)
 set(test_root "${TEST_DIR}/${test_id}")
@@ -204,6 +213,11 @@ file(GLOB outputs "${test_root}/output/recording.v1_*/*")
 if(NOT status STREQUAL "0" OR NOT outputs MATCHES "^[^;]+/openvins_recording\\.v1_motion_trajectory\\.txt$")
   message(FATAL_ERROR "Expected one trajectory in the default result directory (${status}): ${outputs}\n${output}\n${error}")
 endif()
+if(NOT output MATCHES "PERFORMANCE processed_frames=40 total_seconds=([0-9]+)\\.[0-9]+ ")
+  message(FATAL_ERROR "Expected performance data for the full 40-frame fixture")
+endif()
+math(EXPR benchmark_seconds "2 * ${CMAKE_MATCH_1} + 3")
+math(EXPR benchmark_timeout "${benchmark_seconds} + 30")
 file(STRINGS "${outputs}" rows)
 if(NOT rows)
   message(FATAL_ERROR "The trajectory contains no poses")
@@ -219,4 +233,63 @@ foreach(row IN LISTS rows)
   endif()
   set(previous_frame ${frame})
 endforeach()
+
+# Repeat the same image on disk so playback outlasts the deadline without a large memory cache.
+foreach(frame RANGE 40 10039)
+  math(EXPR camera_ns "1793850304000000001 + ${frame} * 100000000")
+  math(EXPR imu_ns "${camera_ns} + 20000000")
+  string(APPEND camera_index "frame.pgm,${camera_ns}\n")
+  string(APPEND imu "${imu_ns},0,0,0,0,0,9.81\n")
+endforeach()
+file(WRITE "${raw_dir}/aligned/image_timestamps.txt" "${camera_index}")
+file(WRITE "${raw_dir}/aligned/imu.csv" "${imu}")
+
+set(benchmark_out "${test_root}/benchmark")
+execute_process(
+  COMMAND "${STANDALONE}" --in-raw "${raw_dir}" --config "${test_root}/motion.yaml"
+          --cache false --benchmark-seconds "${benchmark_seconds}" --outdir "${benchmark_out}"
+  WORKING_DIRECTORY "${test_root}"
+  TIMEOUT "${benchmark_timeout}"
+  RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT output MATCHES "PERFORMANCE processed_frames=([0-9]+) ")
+  message(FATAL_ERROR "Expected a performance summary after the deadline (${status}): ${output}\n${error}")
+endif()
+if(CMAKE_MATCH_1 LESS 40 OR CMAKE_MATCH_1 GREATER_EQUAL 10040)
+  message(FATAL_ERROR "Expected the deadline to stop after processing a prefix of the frames: ${CMAKE_MATCH_1}")
+endif()
+if(NOT output MATCHES "SUMMARY source_messages=([0-9]+) imu=([0-9]+) images=([0-9]+) ")
+  message(FATAL_ERROR "Expected message counts from the benchmark")
+endif()
+math(EXPR delivered "${CMAKE_MATCH_2} + ${CMAKE_MATCH_3}")
+if(NOT CMAKE_MATCH_1 EQUAL delivered)
+  message(FATAL_ERROR "Expected ${delivered} received messages, got ${CMAKE_MATCH_1}")
+endif()
+
+set(benchmark_trajectory "${benchmark_out}/openvins_recording.v1_motion_trajectory.txt")
+file(STRINGS "${benchmark_trajectory}" benchmark_rows)
+list(LENGTH rows pose_count)
+list(SUBLIST benchmark_rows 0 ${pose_count} benchmark_prefix)
+if(NOT benchmark_prefix STREQUAL rows)
+  message(FATAL_ERROR "Expected the cutoff trajectory to contain the original poses")
+endif()
+
+# No texture means the estimator cannot initialize before the deadline.
+foreach(image IN ITEMS frame.pgm shifted.pgm)
+  file(WRITE "${raw_dir}/images/${image}" "P2\n320 120\n255\n${pixels}\n")
+endforeach()
+execute_process(
+  COMMAND "${STANDALONE}" --in-raw "${raw_dir}" --config "${test_root}/motion.yaml"
+          --cache false --benchmark-seconds 1 --outdir "${benchmark_out}"
+  WORKING_DIRECTORY "${test_root}"
+  TIMEOUT 30
+  RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT output MATCHES " pose_updates=0 " OR NOT output MATCHES "PERFORMANCE processed_frames=[0-9]+ ")
+  message(FATAL_ERROR "Expected a performance summary when the deadline came before initialization (${status}): ${output}\n${error}")
+endif()
+file(STRINGS "${benchmark_trajectory}" previous_rows)
+file(GLOB outputs "${benchmark_out}/*")
+if(NOT previous_rows STREQUAL benchmark_rows OR NOT outputs STREQUAL benchmark_trajectory)
+  message(FATAL_ERROR "A benchmark without poses should preserve the previous trajectory")
+endif()
+
 file(REMOVE_RECURSE "${test_root}")

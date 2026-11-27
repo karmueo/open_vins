@@ -27,7 +27,8 @@ public:
 
   void add_imu(int64_t raw_ns, const Eigen::Vector3d &gyro, const Eigen::Vector3d &accel);
   void add_camera(int64_t ns, std::vector<uint8_t> compressed_bytes);
-  void finish(const std::string &imu_source, const std::string &stereo_source);
+  /// Return whether any poses were produced. A benchmark cutoff can end before initialization.
+  bool finish(const std::string &imu_source, const std::string &stereo_source, bool benchmark_cutoff = false);
   void report_summary(uint64_t source_messages);
   void report_performance(std::chrono::steady_clock::duration total_duration) const;
 
