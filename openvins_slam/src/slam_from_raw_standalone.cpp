@@ -271,6 +271,7 @@ void process_raw(const Arguments &args) {
                                       [&](const char *name, int fallback) { return config_value<double>(parameters, name, fallback); },
                                       [&](const char *name, bool fallback) { return config_value(parameters, name, fallback); }};
   configure_options(overrides, options, [](const std::string &message) { std::cout << message << '\n'; });
+  options.enable_active_track_visualization = false;
 
   if (cache)
     std::cout << "Loading RAW images into memory: " << raw.string() << '\n';

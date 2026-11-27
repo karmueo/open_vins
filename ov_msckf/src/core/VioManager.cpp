@@ -265,16 +265,28 @@ void VioManager::track_image_and_update(const ov_core::CameraData &message_const
     assert(message_const.sensor_ids.at(i) != message_const.sensor_ids.at(i + 1));
   }
 
-  // Downsample if we are downsampling
   ov_core::CameraData message = message_const;
-  for (size_t i = 0; i < message.sensor_ids.size() && params.downsample_cameras; i++) {
-    cv::Mat img = message.images.at(i);
-    cv::Mat mask = message.masks.at(i);
-    cv::Mat img_temp, mask_temp;
-    cv::pyrDown(img, img_temp, cv::Size(img.cols / 2.0, img.rows / 2.0));
-    message.images.at(i) = img_temp;
-    cv::pyrDown(mask, mask_temp, cv::Size(mask.cols / 2.0, mask.rows / 2.0));
-    message.masks.at(i) = mask_temp;
+  const bool unmasked = message.masks.empty();
+  if (unmasked)
+    message.masks.reserve(message.images.size());
+  for (size_t i = 0; i < message.sensor_ids.size(); i++) {
+    auto &image = message.images.at(i);
+    if (params.downsample_cameras) {
+      cv::Mat downsampled;
+      cv::pyrDown(image, downsampled, cv::Size(image.cols / 2, image.rows / 2));
+      image = std::move(downsampled);
+    }
+    if (unmasked) {
+      auto &mask = zero_tracking_masks[message.sensor_ids.at(i)];
+      if (mask.empty() || mask.size() != image.size())
+        mask = cv::Mat::zeros(image.size(), CV_8UC1);
+      message.masks.push_back(mask);
+    } else if (params.downsample_cameras) {
+      auto &mask = message.masks.at(i);
+      cv::Mat downsampled;
+      cv::pyrDown(mask, downsampled, cv::Size(mask.cols / 2, mask.rows / 2));
+      mask = std::move(downsampled);
+    }
   }
 
   // Perform our feature tracking!
@@ -554,8 +566,8 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
   // Re-triangulate all current tracks in the current frame
   if (message.sensor_ids.at(0) == 0) {
 
-    // Re-triangulate features
-    retriangulate_active_tracks(message);
+    if (params.enable_active_track_visualization)
+      retriangulate_active_tracks(message);
 
     // Clear the MSCKF features only on the base camera
     // Thus we should be able to visualize the other unique camera stream

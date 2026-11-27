@@ -76,7 +76,7 @@ public:
 
   /**
    * @brief Feed function for camera measurements
-   * @param message Contains our timestamp, images, and camera ids
+   * @param message Contains the timestamp, images, camera ids, and masks. An empty mask vector means unmasked input.
    */
   void feed_measurement_camera(const ov_core::CameraData &message) { track_image_and_update(message); }
 
@@ -236,6 +236,9 @@ protected:
 
   // Good features that where used in the last update (used in visualization)
   std::vector<Eigen::Vector3d> good_features_MSCKF;
+
+  // Unmasked camera inputs reuse a read-only zero mask at the tracking resolution.
+  std::unordered_map<size_t, cv::Mat> zero_tracking_masks;
 
   // Re-triangulated features 3d positions seen from the current frame (used in visualization)
   // For each feature we have a linear system A * p_FinG = b we create and increment their costs

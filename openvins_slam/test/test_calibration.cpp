@@ -1,4 +1,5 @@
 #include "cam/CamEqui.h"
+#include "core/VioManager.h"
 #include "openvins_slam/calibration.hpp"
 #include "openvins_slam/imu_window.hpp"
 #include "openvins_slam/runtime_options.hpp"
@@ -82,6 +83,29 @@ TEST_F(CalibrationTest, ConvertsUnitsAndBothOptionSets) {
   const auto full = c.make_options(false, baseline);
   EXPECT_EQ(full.camera_intrinsics.at(0)->w(), 1920);
   EXPECT_DOUBLE_EQ(full.camera_intrinsics.at(0)->get_value()(0), 600);
+}
+
+TEST_F(CalibrationTest, ImplicitCameraMaskMatchesAnExplicitZeroMask) {
+  const auto calibration = openvins_slam::Calibration::load(path_);
+  auto options = calibration.make_options(true, openvins_slam::ros_estimator_baseline());
+  cv::Mat image(calibration.camera[0].height, calibration.camera[0].width, CV_8UC1);
+  cv::RNG(42).fill(image, cv::RNG::UNIFORM, 0, 256);
+
+  const auto tracking_image = [&](const std::vector<cv::Mat> &masks) {
+    ov_msckf::VioManager manager(options);
+    manager.feed_measurement_camera({1.0, {0}, {image}, masks});
+    return manager.get_historical_viz_image();
+  };
+  const cv::Mat explicit_zero = tracking_image({cv::Mat::zeros(image.size(), CV_8UC1)});
+  cv::Mat implicit_zero;
+  ASSERT_NO_THROW(implicit_zero = tracking_image({}));
+  ASSERT_FALSE(implicit_zero.empty());
+  ASSERT_EQ(implicit_zero.size(), explicit_zero.size());
+  EXPECT_EQ(cv::norm(implicit_zero, explicit_zero, cv::NORM_INF), 0.0);
+
+  const cv::Mat fully_masked = tracking_image({cv::Mat(image.size(), CV_8UC1, cv::Scalar(255))});
+  ASSERT_EQ(fully_masked.size(), explicit_zero.size());
+  EXPECT_GT(cv::norm(fully_masked, explicit_zero, cv::NORM_INF), 0.0);
 }
 
 TEST_F(CalibrationTest, MissingTimeOffsetDefaultsToZero) {
