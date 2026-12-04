@@ -54,7 +54,7 @@ source \
 
 ## 1.3 离线计算
 
-为 MCAP 或 RAW 数据准备 `calib.yaml`，其中包含双目 fisheye 内参、`resolution`、`T_cam_imu`、IMU 偏置和噪声。外参平移按毫米输入，陀螺偏置按 deg/s 输入。**换数据必须重新核对 IMU 时间偏移、外参和偏置约定。** 参见 [标定加载实现](openvins_slam/src/calibration.cpp)和[包参数说明](openvins_slam/README.md#参数)。
+为 MCAP 或 RAW 数据准备 `calib.yaml`，其中包含双目 fisheye 内参、`resolution`、`T_cam_imu`、IMU 偏置和噪声。外参平移按毫米输入。新版支持相机下的 `timeshift_cam_imu`、IMU 内参矩阵和 `gyro_bias`（rad/s）。也支持旧版顶层噪声、`ROS.ImuTimeOffsetSec` 和旧版 IMU 偏置。**换数据时请核对时间偏移、外参和偏置单位。** 具体约定见[包参数说明](openvins_slam/README.md#参数)。
 
 **显式指定 `outdir` 时，成功提交会原子替换各同名旧结果文件，需保留时先另存。** 保存结果 MCAP 时预留足够空间，MCAP 输入的全部原始消息会随结果写入。
 
@@ -81,10 +81,10 @@ slam_from_bag:
 | `realtime` | 按采集时间处理 | 行为控制项 | 默认 `false`，尽快计算。设为 `true` 时按采集时间处理并在结束后等待 Ctrl+C |
 | `use_sim_time` | 使用 ROS 仿真时间 | 行为控制项 | 默认 `false`。`realtime` 或 `rviz2` 为 `true` 时节点自动启用并发布 `/clock` |
 | `half_resolution` | 将每目宽高各减半后跟踪 | 行为控制项 | 默认 `true`，随包设为 `false` |
-| `apply_imu_bias` | 预减标定偏置 | 行为控制项 | 默认 `true`，输入已扣偏置时设为 `false` |
+| `apply_imu_bias` | 预减标定偏置 | 行为控制项 | 默认 `true`，输入已扣偏置时设为 `false`（IMU 内参矩阵仍会应用） |
 | `record_debug` | 将跟踪图和稀疏点写入结果包 | 行为控制项 | 默认 `false`，开启后会增大文件 |
 | `record_points` | 将稀疏点写入结果包 | 行为控制项 | 默认 `true`，关闭点云录制时同时将 `record_debug` 设为 `false` |
-| `imu_time_offset_sec` | 对计算用 IMU 时间施加固定修正，单位秒 | 输入值 | 默认取 `ROS.ImuTimeOffsetSec`，标定缺失时为 `0.0`。支持 `[-10, 10]` 内有限数。模板中的 `-0.007` 是 `job_002.mcap` 的示例，取消注释后生效 |
+| `imu_time_offset_sec` | 对计算用 IMU 时间施加固定修正，单位秒 | 输入值 | 默认取任一相机 `timeshift_cam_imu` 的相反数，或旧版 `ROS.ImuTimeOffsetSec`。均未设置时为 `0.0`。支持 `[-10, 10]` 内有限数。模板中的 `-0.007` 是 `job_002.mcap` 的示例，取消注释后生效 |
 | `try_zupt` | 开启零速度更新 | 行为控制项 | 继承值 `false`，随包为 `true` |
 | `num_pts` | 运行阶段两目合计目标特征数 | 输入值 | 继承值 `200`，随包为 `400`。整数且至少为 2，每目分配向下取整的一半 |
 | `init_max_features` | 初始化阶段两目合计目标特征数 | 输入值 | 继承值 `50`，随包为 `100`。整数且至少为 15，每目分配向下取整的一半 |

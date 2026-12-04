@@ -219,3 +219,149 @@ def test_cli_writes_parent_calibration_next_to_raw_symlink(tmp_path, monkeypatch
     assert target_parent.read_bytes() == other
     backup, = tmp_path.glob("calib.yaml.bak.*")
     assert backup.read_bytes() == original
+
+
+def test_updates_cam_timeshift_with_negated_sign_and_preserves_comments(tmp_path):
+    """新版 timeshift_cam_imu 读取取反为修正量，写回时再次取反并保留注释与 CRLF。"""
+    original = (
+        b"cam0:\r\n"
+        b"  timeshift_cam_imu: 0.007  # cam0 offset\r\n"
+        b"cam1:\r\n"
+        b"  timeshift_cam_imu: 0.007\r\n"
+        b"imu:\r\n"
+        b"  gyro_bias: [0.0, 0.0, 0.0]\r\n"
+    )
+    fields = calibrator._calibration_fields(original)
+    assert fields[calibrator.OFFSET_KEY] == pytest.approx(-0.007)
+
+    path = tmp_path / "calib.yaml"
+    path.write_bytes(original)
+    backup = calibrator.update_calibration(path, original, -0.020)
+    expected = original.replace(b"0.007", b"0.020000000")
+    assert path.read_bytes() == expected
+    assert backup.read_bytes() == original
+
+
+def test_rejects_conflicting_timeshift_and_ros_offset(tmp_path):
+    """同时存在 ROS.ImuTimeOffsetSec 与 timeshift_cam_imu 时拒绝读取和写入。"""
+    original = (
+        b"cam0:\n"
+        b"  timeshift_cam_imu: 0.005\n"
+        b"ROS.ImuTimeOffsetSec: -0.005\n"
+    )
+    with pytest.raises(ValueError, match="不能同时包含"):
+        calibrator._calibration_fields(original)
+    path = tmp_path / "calib.yaml"
+    path.write_bytes(original)
+    with pytest.raises(ValueError, match="不能同时包含"):
+        calibrator.update_calibration(path, original, -0.005)
+
+
+@pytest.mark.parametrize(
+    ("original", "previous", "expected"),
+    [
+        (b"cam0: {timeshift_cam_imu: 0.007}\nROS.ImuTimeOffsetSec: null\n", -0.007,
+         b"cam0: {timeshift_cam_imu: 0.020000000}\nROS.ImuTimeOffsetSec: null\n"),
+        (b"cam0: {timeshift_cam_imu: null}\nROS.ImuTimeOffsetSec: -0.007\n", -0.007,
+         b"cam0: {timeshift_cam_imu: null}\nROS.ImuTimeOffsetSec: -0.020000000\n"),
+        (b"cam0: {timeshift_cam_imu: 0.007}\ncam1: {timeshift_cam_imu: ~}\n", -0.007,
+         b"cam0: {timeshift_cam_imu: 0.020000000}\ncam1: {timeshift_cam_imu: ~}\n"),
+        (b"cam0: {timeshift_cam_imu: null}\nROS.ImuTimeOffsetSec: null\n", None,
+         b"cam0: {timeshift_cam_imu: null}\nROS.ImuTimeOffsetSec: -0.020000000\n"),
+        (b"cam0:\n  timeshift_cam_imu:  # unset\n", None,
+         b"cam0:\n  timeshift_cam_imu: 0.020000000  # unset\n"),
+    ],
+)
+def test_reads_and_updates_offsets_with_null_placeholders(tmp_path, original, previous, expected):
+    """时差空值视为未设置，写回保留未启用的占位符。"""
+    path = tmp_path / "calib.yaml"  # 用真实写回流程验证备份与结果。
+    path.write_bytes(original)
+    assert calibrator._calibration_fields(original).get(calibrator.OFFSET_KEY) == previous
+
+    backup = calibrator.update_calibration(path, original, -0.020)
+    assert backup.read_bytes() == original
+    assert path.read_bytes() == expected
+    assert calibrator._calibration_fields(expected)[calibrator.OFFSET_KEY] == -0.020
+
+
+@pytest.mark.parametrize("extra_fields", [
+    {"imu_model": "calibrated"},
+    {"gyroscope_noise_density": 0.00042, "accel_bias": [0, 0, 0]},
+])
+def test_legacy_gyro_bias_stays_in_degrees_per_second(extra_fields):
+    """默认模型和独立的新字段均保留旧陀螺偏置单位。"""
+    calibration = {"imu": {"gyroscope_bias": [180, 90, 0], **extra_fields}}
+    gyro_bias, *_ = calibrator._parse_imu_calibration(calibration)
+    np.testing.assert_allclose(gyro_bias, [np.pi, np.pi / 2, 0])
+
+
+def test_requires_explicit_scale_model_for_legacy_gyro_bias_with_matrices():
+    """使用旧偏置别名与内参矩阵时，显式内参模型给出 rad/s 约定。"""
+    imu = {
+        "gyroscope_bias": [0.1, 0.2, 0.3],
+        "M_acc": np.eye(3).tolist(),
+        "M_gyro": np.eye(3).tolist(),
+        "C_gyro_i": np.eye(3).tolist(),
+    }
+    with pytest.raises(ValueError, match="gyroscope_bias"):
+        calibrator._parse_imu_calibration({"imu": imu})
+
+    imu["imu_model"] = "scale-misalignment-no-gsens"
+    gyro_bias, *_ = calibrator._parse_imu_calibration({"imu": imu})
+    np.testing.assert_allclose(gyro_bias, [0.1, 0.2, 0.3])
+
+
+def test_estimate_raw_corrects_gyro_with_nonzero_accel_sensitivity(tmp_path, monkeypatch):
+    """从真实 CSV 读入加速度，并校验传给时差拟合的校正后角速度。"""
+    aligned = tmp_path / "aligned"  # 模拟 RAW 目录中的对齐采集数据。
+    aligned.mkdir()
+    images = tmp_path / "images"
+    images.mkdir()
+    (images / "left.jpg").touch()
+    (images / "right.jpg").touch()
+    (aligned / "image_timestamps.txt").write_text("image_file,cam_time_ns\nleft.jpg,0\nright.jpg,50000000\n")
+    (aligned / "imu.csv").write_text(
+        "time_ns,gyro_x_rad_s,gyro_y_rad_s,gyro_z_rad_s,acc_x_m_s2,acc_y_m_s2,acc_z_m_s2\n"
+        "0,3.5,-0.25,0.1,9,2,3\n"
+        "50000000,5,-0.25,0.1,5,2,3\n"
+    )
+    calibration = {"imu": {
+        "imu_model": "scale-misalignment",
+        "gyro_bias": [0.5, -0.25, 0.1],
+        "accel_bias": [1, 2, 3],
+        "M_acc": np.diag([2, 1, 1]).tolist(),
+        "M_gyro": np.diag([2, 1, 1]).tolist(),
+        "C_gyro_i": np.eye(3).tolist(),
+        "A_g_sensitivity": np.diag([0.25, 0, 0]).tolist(),
+    }}
+
+    size = (160, 90)  # 构造立体匹配器所需的图像尺寸。
+    monkeypatch.setattr(calibrator, "_rectification", lambda _: (size, size, None, None, None, np.eye(3)))
+    monkeypatch.setattr(calibrator, "_rectified_frame", lambda *_: (None, None))
+    monkeypatch.setattr(calibrator, "_visual_rotation", lambda *_: np.zeros(3))
+    monkeypatch.setattr(calibrator, "fit_time_offset", lambda _, gyro, *_rest: gyro)
+
+    corrected_gyro = calibrator.estimate_raw(tmp_path, calibration)
+    np.testing.assert_allclose(corrected_gyro, [[1, 0, 0], [2, 0, 0]])
+
+
+def test_parse_imu_calibration_handles_new_format_and_matrices():
+    """新版 imu_model、rad/s gyro_bias、M_gyro 与 C_gyro_i 解析正确。"""
+    c_gyro_i = Rotation.from_euler("xyz", [0.02, -0.01, 0.03]).as_matrix()
+    m_gyro = np.array([[0.99, 0.0, 0.0], [-0.001, 1.01, 0.0], [0.002, 0.001, 0.995]])
+    calib = {
+        "imu": {
+            "imu_model": "scale-misalignment-no-gsens",
+            "gyro_bias": [0.01, -0.02, 0.03],
+            "accel_bias": [0.0, 0.0, 0.0],
+            "M_acc": np.eye(3).tolist(),
+            "M_gyro": m_gyro.tolist(),
+            "C_gyro_i": c_gyro_i.tolist(),
+            "A_g_sensitivity": np.zeros((3, 3)).tolist(),
+        }
+    }
+    bg, m_gyro_c, a_g_c, _, ba = calibrator._parse_imu_calibration(calib)
+    assert np.allclose(bg, [0.01, -0.02, 0.03])
+    assert np.allclose(m_gyro_c, m_gyro @ c_gyro_i)
+    assert np.allclose(a_g_c, 0.0)
+    assert ba is None

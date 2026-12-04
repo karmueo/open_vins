@@ -18,7 +18,9 @@ from scipy.spatial.transform import Rotation, Slerp
 import yaml
 
 
-OFFSET_KEY = "ROS.ImuTimeOffsetSec"  # OpenVINS 读取的顶层修正量字段。
+OFFSET_KEY = "ROS.ImuTimeOffsetSec"  # 旧版顶层时间修正量字段。
+TIMESHIFT_KEY = "timeshift_cam_imu"  # 新版 cam0/cam1 下的相机-IMU 时差字段。
+YAML_NULL_TAG = "tag:yaml.org,2002:null"  # PyYAML 组合节点时使用的空值标签。
 SEARCH_LIMIT_SEC = .100  # 候选偏移对称区间的半宽。
 SEARCH_STEP_SEC = .00025  # 候选偏移之间的时间间隔。
 WINDOW_SEC = .050  # 用于估计视觉旋转的目标帧间隔。
@@ -160,6 +162,20 @@ def _raw_input(raw):
     return paths, camera_time, imu_time, np.asarray(gyro)
 
 
+def _raw_accel(raw):
+    """读取与 _raw_input 同目录 imu.csv 的三轴加速度数据（m/s²）。"""
+    directory = next((path for path in (raw / "aligned", raw)
+                      if (path / "image_timestamps.txt").is_file() and (path / "imu.csv").is_file()), None)
+    if directory is None:
+        raise ValueError(f"{raw} 或其 aligned/ 下须成对提供 image_timestamps.txt 和 imu.csv")
+    columns = ("acc_x_m_s2", "acc_y_m_s2", "acc_z_m_s2")
+    accel = [[float(v) for v in row] for row in _csv_rows(directory / "imu.csv", columns)]
+    arr = np.asarray(accel, dtype=float)
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("加速度计读数含非有限值")
+    return arr
+
+
 def _array(values, shape, name):
     """将标定参数转换成指定形状的有限浮点数组。"""
     result = np.asarray(values, dtype=float)
@@ -267,12 +283,84 @@ def _visual_rotation(left, right, next_left, intrinsics, baseline_fx, stereo_mat
     return -rotation.ravel()
 
 
+def _parse_imu_calibration(calibration):
+    """解析并校验 IMU 偏置与内参矩阵，返回 (bg_rad_s, M_gyro_C, A_g_C, M_acc, ba)。"""
+    imu = calibration.get("imu")
+    if not isinstance(imu, dict):
+        raise ValueError("标定文件缺少 imu 映射")
+    model = imu.get("imu_model")  # 空值与缺省均使用已校准模型。
+    if model is None:
+        model = "calibrated"
+    if model not in ("calibrated", "scale-misalignment", "scale-misalignment-no-gsens"):
+        raise ValueError(f"不支持的 imu.imu_model: {model}")
+    scale_model = model in ("scale-misalignment", "scale-misalignment-no-gsens")  # 显式内参模型。
+
+    def load_matrix(name, fallback, required):
+        if name in imu and imu[name] is not None:
+            return _array(imu[name], (3, 3), f"imu.{name}")
+        if required:
+            raise ValueError(f"imu_model={model} 时缺少 imu.{name}")
+        return fallback
+
+    M_acc = load_matrix("M_acc", np.eye(3), scale_model)
+    M_gyro = load_matrix("M_gyro", np.eye(3), scale_model)
+    C_gyro_i = load_matrix("C_gyro_i", np.eye(3), scale_model)
+    A_g_sensitivity = load_matrix("A_g_sensitivity", np.zeros((3, 3)), False)
+
+    if (np.linalg.norm(C_gyro_i.T @ C_gyro_i - np.eye(3)) > 1e-5
+            or abs(np.linalg.det(C_gyro_i) - 1.0) > 1e-5):
+        raise ValueError("imu.C_gyro_i 须为正交旋转矩阵")
+    if abs(np.linalg.det(M_acc)) <= 1e-6:
+        raise ValueError("imu.M_acc 奇异，无法求逆")
+    if abs(np.linalg.det(M_gyro)) <= 1e-6:
+        raise ValueError("imu.M_gyro 奇异，无法求逆")
+
+    has_gyro_bias = imu.get("gyro_bias") is not None
+    has_gyroscope_bias = imu.get("gyroscope_bias") is not None
+    if has_gyro_bias and has_gyroscope_bias:
+        raise ValueError("imu.gyro_bias 与 imu.gyroscope_bias 不能同时存在")
+    has_accel_bias = imu.get("accel_bias") is not None
+    has_accelerometer_bias = imu.get("accelerometer_bias") is not None
+    if has_accel_bias and has_accelerometer_bias:
+        raise ValueError("imu.accel_bias 与 imu.accelerometer_bias 不能同时存在")
+
+    if has_gyro_bias:
+        bg = _array(imu["gyro_bias"], (3,), "imu.gyro_bias")
+    elif has_gyroscope_bias:
+        if not scale_model and any(imu.get(name) is not None for name in ("M_acc", "M_gyro", "C_gyro_i", "A_g_sensitivity")):
+            raise ValueError("内参矩阵与 imu.gyroscope_bias 并用时须显式指定 scale-misalignment 模型"
+                             "或改用 rad/s 的 imu.gyro_bias")
+        raw_bg = _array(imu["gyroscope_bias"], (3,), "imu.gyroscope_bias")
+        bg = raw_bg if scale_model else np.deg2rad(raw_bg)
+    else:
+        raise ValueError("缺少 imu.gyro_bias 或 imu.gyroscope_bias")
+
+    ba = None
+    if np.any(A_g_sensitivity != 0):
+        if has_accel_bias:
+            ba = _array(imu["accel_bias"], (3,), "imu.accel_bias")
+        elif has_accelerometer_bias:
+            ba = _array(imu["accelerometer_bias"], (3,), "imu.accelerometer_bias")
+        else:
+            raise ValueError("存在非零 imu.A_g_sensitivity 时须提供 imu.accel_bias 或 imu.accelerometer_bias")
+
+    return bg, M_gyro @ C_gyro_i, A_g_sensitivity @ C_gyro_i, M_acc, ba
+
+
 def estimate_raw(raw, calibration):
     """读取 RAW 目录和标定字典，通过双目旋转估计总 IMU 时间修正。"""
     paths, camera_time, imu_time, gyro = _raw_input(raw)
     full_size, size, maps, intrinsics, baseline_fx, imu_rotation = _rectification(calibration)
-    bias = _array(calibration["imu"]["gyroscope_bias"], (3,), "imu.gyroscope_bias")
-    gyro = (gyro - np.deg2rad(bias)) @ imu_rotation.T
+    bg, M_gyro_C, A_g_C, M_acc, ba = _parse_imu_calibration(calibration)
+    rhs = gyro - bg
+    if ba is not None:
+        accel = _raw_accel(raw)
+        if len(accel) != len(gyro):
+            raise ValueError("加速度计与陀螺样本数量不一致")
+        a_corr = np.linalg.solve(M_acc, (accel - ba).T).T
+        rhs = rhs - (A_g_C @ a_corr.T).T
+    gyro_imu = np.linalg.solve(M_gyro_C, rhs.T).T
+    gyro = gyro_imu @ imu_rotation.T
     cv2.setNumThreads(1)
     disparities = min(112, ((size[0] - 8) // 16) * 16)
     stereo_matcher = cv2.StereoSGBM_create(
@@ -307,38 +395,111 @@ def _offset_nodes(root):
     return matches[0] if matches else None
 
 
+def _timeshift_nodes(root):
+    """检查 cam0/cam1 下的 timeshift_cam_imu 节点唯一性，返回 [(cam_name, key_node, value_node), ...]。"""
+    if not isinstance(root, yaml.MappingNode):
+        raise ValueError("标定文件须为单个 YAML 映射")
+    results = []
+    seen_cams = set()
+    for key, value in root.value:
+        if not (isinstance(key, yaml.ScalarNode) and key.value in ("cam0", "cam1") and key.value not in seen_cams):
+            continue
+        seen_cams.add(key.value)
+        if not isinstance(value, yaml.MappingNode):
+            continue
+        matches = [(k, v) for k, v in value.value
+                   if isinstance(k, yaml.ScalarNode) and k.value == TIMESHIFT_KEY]
+        if len(matches) > 1:
+            raise ValueError(f"{key.value} 含重复的 {TIMESHIFT_KEY}")
+        if matches:
+            results.append((key.value, matches[0][0], matches[0][1]))
+    return results
+
+
+def _time_offset_nodes(root):
+    """从 YAML 根节点返回选中的 (旧字段节点, 相机字段节点列表)。
+
+    旧字段和相机字段均有非空值时抛出 ValueError。均未设置时，
+    优先使用已有的旧字段占位符，其次使用已有的相机字段占位符。
+    """
+    legacy = _offset_nodes(root)  # 顶层字段的键值节点，缺失时为 None。
+    cameras = _timeshift_nodes(root)  # 各相机中出现的时差字段，含空值。
+    active_cameras = [item for item in cameras if item[2].tag != YAML_NULL_TAG]
+    if active_cameras:
+        if legacy is not None and legacy[1].tag != YAML_NULL_TAG:
+            raise ValueError(f"标定文件不能同时包含 {OFFSET_KEY} 和 {TIMESHIFT_KEY}")
+        return None, active_cameras
+    return (legacy, []) if legacy is not None else (None, cameras)
+
+
 def _calibration_fields(original):
     """读取标定所需的顶层字段，遵循 yaml-cpp 对重复 imu 键取首项的行为。"""
     loader = yaml.SafeLoader(original)
     try:
         root = loader.get_single_node()
-        _offset_nodes(root)
+        offset_node, timeshift_nodes = _time_offset_nodes(root)
         fields = {}
         for key, value in root.value:
-            if (isinstance(key, yaml.ScalarNode) and key.value in ("cam0", "cam1", "imu", OFFSET_KEY)
+            if (isinstance(key, yaml.ScalarNode) and key.value in ("cam0", "cam1", "imu")
                     and key.value not in fields):
                 fields[key.value] = loader.construct_object(value, deep=True)
-        previous = fields.get(OFFSET_KEY)
-        if previous is not None and (not math.isfinite(float(previous)) or abs(float(previous)) > 10):
-            raise ValueError(f"{OFFSET_KEY} 须为 ±10 秒内的有限数值")
+        cam_shifts = []
+        for cam_name, _, value in timeshift_nodes:
+            if value.tag == YAML_NULL_TAG:
+                continue
+            shift = float(loader.construct_object(value, deep=True))
+            if not math.isfinite(shift) or abs(shift) > 10:
+                raise ValueError(f"{cam_name}.{TIMESHIFT_KEY} 须为 ±10 秒内的有限数值")
+            cam_shifts.append(shift)
+        if len(cam_shifts) == 2 and abs(cam_shifts[0] - cam_shifts[1]) > 1e-6:
+            raise ValueError(f"cam0 与 cam1 的 {TIMESHIFT_KEY} 不一致")
+        if cam_shifts:
+            # timeshift_cam_imu: t_imu = t_cam + timeshift_cam_imu -> imu_time_offset = -timeshift_cam_imu
+            fields[OFFSET_KEY] = -cam_shifts[0]
+        elif offset_node is not None:
+            previous = loader.construct_object(offset_node[1], deep=True)
+            if previous is not None and (not math.isfinite(float(previous)) or abs(float(previous)) > 10):
+                raise ValueError(f"{OFFSET_KEY} 须为 ±10 秒内的有限数值")
+            fields[OFFSET_KEY] = previous
         return fields
     finally:
         loader.dispose()
+
+
+def _replace_scalar_node(text, key, value, literal, field_name):
+    """校验标量节点为独立单行并生成 (start, end, replacement)。"""
+    start, end = value.start_mark.index, value.end_mark.index
+    if (not isinstance(value, yaml.ScalarNode) or start < key.end_mark.index
+            or value.start_mark.line != value.end_mark.line or text[start:end].startswith(("&", "!"))):
+        raise ValueError(f"{field_name} 须为独立的单行标量")
+    replacement = (" " if start == end else "") + literal
+    return start, end, replacement
 
 
 def _updated_yaml(original, offset):
     """用 YAML 节点位置替换时差标量，保留文件中的其余文本。"""
     text = original.decode("utf-8")
     root = yaml.compose(text, Loader=yaml.SafeLoader)
-    match = _offset_nodes(root)
+    match, ts_matches = _time_offset_nodes(root)
+
+    if ts_matches:
+        ts_literal = f"{-offset:.9f}"
+        edits = [
+            _replace_scalar_node(text, key, value, ts_literal, f"{cam_name}.{TIMESHIFT_KEY}")
+            for cam_name, key, value in ts_matches
+        ]
+        updated = text
+        for start, end, replacement in sorted(edits, key=lambda item: item[0], reverse=True):
+            updated = updated[:start] + replacement + updated[end:]
+        _, verified = _time_offset_nodes(yaml.compose(updated, Loader=yaml.SafeLoader))
+        if len(verified) != len(ts_matches) or any(v.value != ts_literal for _, _, v in verified):
+            raise ValueError(f"无法生成有效的 {TIMESHIFT_KEY}")
+        return updated.encode("utf-8")
+
     literal = f"{offset:.9f}"
     if match is not None:
         key, value = match
-        start, end = value.start_mark.index, value.end_mark.index
-        if (not isinstance(value, yaml.ScalarNode) or start < key.end_mark.index
-                or value.start_mark.line != value.end_mark.line or text[start:end].startswith(("&", "!"))):
-            raise ValueError(f"{OFFSET_KEY} 须为独立的单行标量")
-        replacement = (" " if start == end else "") + literal
+        start, end, replacement = _replace_scalar_node(text, key, value, literal, OFFSET_KEY)
     elif root.flow_style:
         start = end = root.end_mark.index - 1  # 在顶层的右花括号之前插入。
         previous_token = None
@@ -355,7 +516,7 @@ def _updated_yaml(original, offset):
         indent = " " * root.start_mark.column
         replacement = f"{prepend}{indent}{OFFSET_KEY}: {literal}{newline}"
     updated = text[:start] + replacement + text[end:]
-    updated_offset = _offset_nodes(yaml.compose(updated, Loader=yaml.SafeLoader))
+    updated_offset, _ = _time_offset_nodes(yaml.compose(updated, Loader=yaml.SafeLoader))
     if updated_offset is None or updated_offset[1].value != literal:
         raise ValueError(f"无法生成有效的 {OFFSET_KEY}")
     return updated.encode("utf-8")
@@ -420,7 +581,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--in-raw", type=Path, required=True, help="RAW 采集目录")
     parser.add_argument("--cameras", type=Path, help="读入及回写的 calib.yaml，默认查找 RAW 目录及其父目录")
-    parser.add_argument("--write", action="store_true", help=f"备份并回写 {OFFSET_KEY}")
+    parser.add_argument("--write", action="store_true", help=f"备份并回写 {TIMESHIFT_KEY} 或 {OFFSET_KEY}")
     args = parser.parse_args(argv)
     try:
         # 与 RAW 启动入口一致，按传入路径的父目录查找标定，保留目录符号链接。

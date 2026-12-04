@@ -17,7 +17,7 @@ slam_from_bag:
     apply_imu_bias: true
     record_debug: false
     try_zupt: false
-    # 不覆盖 imu_time_offset_sec：读取 calib.yaml 的 ROS.ImuTimeOffsetSec，缺失时为 0.0 秒。
+    # 默认取任一相机 timeshift_cam_imu 的相反数，或旧版 ROS.ImuTimeOffsetSec，均未设置时为 0.0 秒。
 
     # 默认视觉参数；两个目标特征数均为两目合计，每目分配向下取整的一半。
     num_pts: 200

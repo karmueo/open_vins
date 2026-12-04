@@ -112,10 +112,10 @@ void VioProcessor::add_imu(int64_t raw_ns, const Eigen::Vector3d &gyro, const Ei
   ImuSample sample;
   sample.ns = raw_ns + offset_ns_;
   if (imu_count_ == 1) first_imu_ns_ = sample.ns;
-  sample.gyro = gyro;
-  sample.accel = accel;
-  if (!sample.gyro.allFinite() || !sample.accel.allFinite()) throw std::runtime_error("non-finite IMU reading");
-  if (apply_bias_) { sample.gyro -= calibration_.gyro_bias; sample.accel -= calibration_.accel_bias; }
+  if (!gyro.allFinite() || !accel.allFinite()) throw std::runtime_error("non-finite IMU reading");
+  calibration_.correct_imu(gyro, accel, apply_bias_, sample.gyro, sample.accel);
+  if (!sample.gyro.allFinite() || !sample.accel.allFinite())
+    throw std::runtime_error("non-finite corrected IMU reading");
   ov_core::ImuData data;
   data.timestamp = static_cast<double>(sample.ns - anchor_ns_) / kNanos;
   data.wm = sample.gyro;

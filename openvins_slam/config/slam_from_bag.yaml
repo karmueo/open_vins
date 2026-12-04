@@ -21,13 +21,13 @@ slam_from_bag:
     use_sim_time: false
     # 是否将每目图像宽高各缩小为一半后跟踪，并同步缩放内参；false 使用原分辨率。
     half_resolution: false
-    # 是否在送入估计器前减去标定文件中的陀螺仪与加速度计偏置；数据已扣除偏置时设为 false。
+    # 是否在送入估计器前减去标定文件中的陀螺仪与加速度计偏置；数据已扣除偏置时设为 false（内参矩阵仍按标定应用）。
     apply_imu_bias: true
     # 是否将跟踪图像和稀疏特征点写入输出包；开启后会增加输出体积。
     record_debug: false
     # 是否启用零速度更新（ZUPT），由估计器检测静止条件后施加零速度约束。
     try_zupt: true
-    # 默认读取 calib.yaml 的 ROS.ImuTimeOffsetSec，缺失时为 0.0 秒。
+    # 默认取任一相机 timeshift_cam_imu 的相反数，或旧版 ROS.ImuTimeOffsetSec，均未设置时为 0.0 秒。
     # 取消注释可为 job_002.mcap 应用经轨迹精度测试选出的固定修正。
     # 数值加到计算用的 IMU 时间戳上。示例值使计算时间提前 7 毫秒。
     # imu_time_offset_sec: -0.007

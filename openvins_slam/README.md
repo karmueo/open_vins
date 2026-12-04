@@ -85,7 +85,7 @@ ros2 run openvins_slam calibrate_time_offset.py \
   --in-raw /path/to/raw_dir --cameras /path/to/calib.yaml
 ```
 
-`--cameras` 省略时，按 RAW 启动入口的顺序查找传入目录及其父目录中的 `calib.yaml`。加入 `--write` 后，工具在拟合通过质量检查时备份该文件并更新 `ROS.ImuTimeOffsetSec`。最优偏移下，旋转误差不超过 `0.020 rad`（约 `1.15°`）的窗口须超过半数。偏移单位为秒，直接加到 IMU 时间戳上。例如，`-0.020` 使 IMU 的计算时间提前 20 毫秒。
+`--cameras` 省略时，按 RAW 启动入口的顺序查找传入目录及其父目录中的 `calib.yaml`。加入 `--write` 后，工具在拟合通过质量检查时备份文件，更新当前生效的时差字段。写入 `timeshift_cam_imu` 时取估计偏移的相反数，写入 `ROS.ImuTimeOffsetSec` 时直接使用估计值。`null` 视为未设置。所有时差均未设置时，优先填入已有的顶层时差字段，其次填入已有的相机时差字段，缺少两类字段时新增顶层字段。最优偏移下，旋转误差不超过 `0.020 rad`（约 `1.15°`）的窗口须超过半数。偏移单位为秒，直接加到 IMU 时间戳上。例如，`-0.020` 使 IMU 的计算时间提前 20 毫秒。
 
 ```bash
 ros2 run openvins_slam calibrate_time_offset.py \
@@ -172,13 +172,17 @@ ros2 service call /openvins_replay_player/pause rosbag2_interfaces/srv/Pause '{}
 | `realtime` | `false`；逐项 launch 为 `true` | 按包内时间回放。 |
 | `stereo_topic` / `imu_topic` | `/stereo/image_raw` / `/imu` | 拼接双目压缩图和 IMU 话题。 |
 | `half_resolution` | `true` | 每目宽高减半后跟踪。 |
-| `apply_imu_bias` | `true` | 对估计输入预减标定偏置。 |
-| `imu_time_offset_sec` | 标定值，缺失为 `0.0` | 计算副本的固定 IMU 时间修正，不修改原消息。 |
+| `apply_imu_bias` | `true` | 对估计输入预减标定偏置（内参矩阵仍按标定应用）。 |
+| `imu_time_offset_sec` | 标定值（`-timeshift_cam_imu` 或 `ROS.ImuTimeOffsetSec`），缺失为 `0.0` | 计算副本的固定 IMU 时间修正，不修改原消息。 |
 | `try_zupt` | 估计器配置值 | 零速度更新。 |
 | `record_debug` | `false` | 将跟踪图和稀疏点写入 MCAP。 |
 | `record_points` | `true` | 在录制用 YAML 中配置，将稀疏点写入 MCAP。关闭点云录制须同时将 `record_debug` 设为 `false`。 |
 
-输入为 JPEG 压缩拼接双目，左半 cam0、右半 cam1；IMU 角速度 rad/s，加速度 m/s²。标定平移按毫米转米、陀螺偏置按 deg/s 转 rad/s。换包必须核对时间偏移和偏置约定：`job_004.mcap` 曾验证的 `+0.025 s` 不适用于所有数据。与参考轨迹比较前应以整数纳秒配对，并处理坐标系和空间对齐。
+输入为 JPEG 压缩拼接双目，左半 cam0、右半 cam1。IMU 角速度单位为 rad/s，加速度为 m/s²，标定外参平移按毫米转米。换包时请核对时间偏移和偏置约定。`job_004.mcap` 曾验证的 `+0.025 s` 仅供该数据参考。与参考轨迹比较前应以整数纳秒配对，并处理坐标系和空间对齐。
+
+- `cam0` 或 `cam1` 均可单独设置 `timeshift_cam_imu`，其约定为 `t_imu = t_cam + timeshift_cam_imu`。两目都设置时差值须在 `1 µs` 内一致。顶层 `ROS.ImuTimeOffsetSec` 与相机时差只能有一类非空值。
+- IMU 噪声可写在 `imu` 或顶层，同名字段只能设置一处。`gyro_bias` 使用 rad/s，`accel_bias` 和 `accelerometer_bias` 使用 m/s²。
+- 显式使用 `scale-misalignment` 或 `scale-misalignment-no-gsens` 时，`gyroscope_bias` 可作为 rad/s 的别名。默认 `calibrated` 模型中，`gyroscope_bias` 使用 deg/s。需要在默认模型中提供 `M_acc`、`M_gyro`、`A_g_sensitivity` 或 `C_gyro_i` 时，请用 rad/s 的 `gyro_bias` 明确单位。
 
 ## 视觉参数与在线标定
 
